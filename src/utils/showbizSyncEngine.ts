@@ -7,6 +7,7 @@ import type {
   ShowbizCreatorStats,
   ShowbizDistributionRecord,
   ShowbizEconomyState,
+  ShowbizMusicChartBoard,
   ShowbizMusicChartEntry,
   ShowbizMusicRelease,
   ShowbizNewsArticle,
@@ -14,6 +15,7 @@ import type {
   ShowbizPhonePost,
   ShowbizPhoneState,
   ShowbizRegionId,
+  ShowbizReleaseTrackItem,
   ShowbizStoryChartMilestone,
   ShowbizStoryChartScope,
   ShowbizTrendingItem,
@@ -23,6 +25,7 @@ import {
   ensureShowbizEconomyState,
   formatUsd,
   refreshShowbizChartsAndMarket,
+  syncBillboardDailyByStoryCycle,
 } from './showbizEconomy';
 import {
   formatCompactMediaCount,
@@ -33,7 +36,10 @@ import {
 import { getShowbizMcProfile } from './showbizPhone';
 import {
   buildRegionSpotifyCharts,
+  ensureReleasePerTrackStats,
+  getMusicReleaseProjectLabel,
   getShowbizRegionMeta,
+  isMultiTrackProjectRelease,
   resolveShowbizRegion,
 } from './showbizRegionEngine';
 import {
@@ -384,42 +390,93 @@ export function extractStoryChartAndTrendingAchievements(
 
 function upsertMcEntryIntoChartBoard(
   boardEntries: ShowbizMusicChartEntry[],
-  board: 'billboard' | 'melon',
+  board: ShowbizMusicChartBoard,
   input: {
     title: string;
     artist: string;
     rank: number;
     storyNote?: string;
     release?: ShowbizMusicRelease;
+    track?: ShowbizReleaseTrackItem;
   },
 ): ShowbizMusicChartEntry[] {
   const targetRank = Math.max(1, Math.min(100, Math.round(input.rank)));
-  const titleKey = normalizeMatchKey(input.title);
+  const rel = input.release;
+  const tr = input.track;
+  const effectiveTitle = tr?.title || (board === 'albums' ? rel?.title : undefined) || input.title;
+  const titleKey = normalizeMatchKey(effectiveTitle);
   const existingIdx = boardEntries.findIndex(
     (e) => normalizeMatchKey(e.title) === titleKey,
   );
   const existing = existingIdx >= 0 ? boardEntries[existingIdx] : undefined;
-  const rel = input.release;
+  const isAlbumsBoard = board === 'albums';
+  const isDailyBillboard = board === 'billboard_daily';
+  const trackCount = rel?.tracks?.length || existing?.trackCount;
+  const streamCount = tr?.spotifyStreams || rel?.spotifyStreams || 0;
+  const dailyStreamCount =
+    tr?.spotifyDailyStreams ||
+    rel?.spotifyDailyStreams ||
+    Math.max(220_000, Math.round((101 - targetRank) * 48_000));
+  const prevDailyVal =
+    existing?.dailyStreams && existing.dailyStreams > 0
+      ? existing.dailyStreams
+      : Math.max(150_000, Math.round(dailyStreamCount * 0.91));
+  const nextDailyVal = Math.max(150_000, Math.round(dailyStreamCount));
+  const dailyDelta = nextDailyVal - prevDailyVal;
+  const dailyDeltaPct =
+    prevDailyVal > 0
+      ? Number(((dailyDelta / prevDailyVal) * 100).toFixed(1))
+      : 0;
+  const streamsLabel = isAlbumsBoard
+    ? `${formatCompactMediaCount(Math.max(12_000, Math.round((streamCount || (101 - targetRank) * 280_000) / 180)))} units · ${trackCount || 3} bài`
+    : isDailyBillboard
+      ? `${formatCompactMediaCount(nextDailyVal)}/ngày`
+      : streamCount > 0
+        ? `${formatCompactMediaCount(streamCount)} streams`
+        : existing?.streamsLabel || `${formatCompactMediaCount(Math.max(450_000, (101 - targetRank) * 140_000))} streams`;
+
   const nextEntry: ShowbizMusicChartEntry = {
-    id: existing?.id || `${board}_story_${titleKey.replace(/\s+/g, '_').slice(0, 24)}_${Date.now()}`,
+    id:
+      existing?.id ||
+      `${board}_story_${titleKey.replace(/\s+/g, '_').slice(0, 24)}_${Date.now()}`,
     board,
     rank: targetRank,
     prevRank: existing ? existing.rank : Math.min(100, targetRank + 3),
     peakRank: existing ? Math.min(existing.peakRank, targetRank) : targetRank,
     weeksOnChart: existing ? existing.weeksOnChart : 1,
-    title: rel?.title || input.title,
+    ...(isDailyBillboard
+      ? {
+          daysOnChart: existing?.daysOnChart ? existing.daysOnChart : 1,
+          dailyStreams: nextDailyVal,
+          prevDailyStreams: prevDailyVal,
+          streamDelta: dailyDelta,
+          streamDeltaPct: dailyDeltaPct,
+          streamHistory: [
+            ...(existing?.streamHistory || [prevDailyVal]).slice(-7),
+            nextDailyVal,
+          ],
+        }
+      : {}),
+    title: effectiveTitle,
     artist: rel?.artistName || input.artist,
     isStoryArtist: true,
-    streamsLabel: rel?.spotifyStreams
-      ? `${formatCompactMediaCount(rel.spotifyStreams)} streams`
-      : existing?.streamsLabel || `${formatCompactMediaCount(Math.max(450_000, (101 - targetRank) * 140_000))} streams`,
+    streamsLabel,
     trendScore: Math.max(existing?.trendScore || 60, 102 - targetRank),
     storyNote: input.storyNote || existing?.storyNote || 'Đồng bộ từ diễn biến truyện',
+    ...(rel?.id ? { releaseId: rel.id } : existing?.releaseId ? { releaseId: existing.releaseId } : {}),
+    ...(tr?.id ? { trackId: tr.id } : existing?.trackId ? { trackId: existing.trackId } : {}),
+    ...(tr && rel ? { parentReleaseTitle: rel.title } : existing?.parentReleaseTitle ? { parentReleaseTitle: existing.parentReleaseTitle } : {}),
+    ...(isAlbumsBoard && trackCount ? { trackCount } : {}),
+    ...(rel?.releaseType ? { releaseType: rel.releaseType } : existing?.releaseType ? { releaseType: existing.releaseType } : {}),
     ...(rel?.coverAvatarData ? { coverAvatarData: rel.coverAvatarData } : existing?.coverAvatarData ? { coverAvatarData: existing.coverAvatarData } : {}),
     ...(rel?.coverThumbData ? { coverThumbData: rel.coverThumbData } : existing?.coverThumbData ? { coverThumbData: existing.coverThumbData } : {}),
     ...(rel?.coverDescription ? { coverDescription: rel.coverDescription } : existing?.coverDescription ? { coverDescription: existing.coverDescription } : {}),
     ...(rel?.coverMeta ? { coverMeta: rel.coverMeta } : existing?.coverMeta ? { coverMeta: existing.coverMeta } : {}),
-    ...(rel?.featuringArtist ? { featuringArtist: rel.featuringArtist } : existing?.featuringArtist ? { featuringArtist: existing.featuringArtist } : {}),
+    ...(tr?.featuredArtist || rel?.featuringArtist
+      ? { featuringArtist: tr?.featuredArtist || rel?.featuringArtist }
+      : existing?.featuringArtist
+        ? { featuringArtist: existing.featuringArtist }
+        : {}),
   };
 
   const withoutExisting = boardEntries.filter((_, i) => i !== existingIdx);
@@ -634,40 +691,128 @@ export function syncShowbizEcosystemFull(
       { ...phone, economy: workingEconomy },
       'charts',
     );
+  } else {
+    // Tự động chốt chu kỳ Billboard Ngày mới nếu cốt truyện đã sang lượt/ngày mới
+    const dailyCycleRes = syncBillboardDailyByStoryCycle(state, {
+      ...phone,
+      economy: workingEconomy,
+    });
+    if (dailyCycleRes.updated) {
+      workingEconomy = dailyCycleRes.economy;
+    }
   }
 
   const existingReleases = Array.isArray(phone.musicReleases) ? phone.musicReleases : [];
-  const releaseTitleKeys = new Set<string>(
-    existingReleases.map((r) => normalizeMatchKey(r.title)).filter(Boolean),
-  );
+  const releaseTitleKeys = new Set<string>();
+  const releaseMapByTitle = new Map<string, ShowbizMusicRelease>();
+  const trackOwnerByTitle = new Map<
+    string,
+    { release: ShowbizMusicRelease; track: ShowbizReleaseTrackItem }
+  >();
+  const multiTrackProjectTitleKeys = new Set<string>();
+  const multiTrackProjectIds = new Set<string>();
 
-  // 1) Trích xuất thành tích BXH / Trending / Hot Trending / Viral / Billboard từ cốt truyện gần đây
+  for (const rel of existingReleases) {
+    const rk = normalizeMatchKey(rel.title);
+    if (rk) {
+      releaseTitleKeys.add(rk);
+      releaseMapByTitle.set(rk, rel);
+    }
+    if (isMultiTrackProjectRelease(rel)) {
+      if (rk) multiTrackProjectTitleKeys.add(rk);
+      multiTrackProjectIds.add(rel.id);
+    }
+    for (const tr of rel.tracks || []) {
+      const tk = normalizeMatchKey(tr.title);
+      if (tk) {
+        releaseTitleKeys.add(tk);
+        if (!trackOwnerByTitle.has(tk)) {
+          trackOwnerByTitle.set(tk, { release: rel, track: tr });
+        }
+      }
+    }
+  }
+
+  // Dọn các bản Mixtape / Album / EP nhiều bài bị gom cục khỏi BXH Ca khúc (Billboard Hot 100 & Regional)
+  const stripLumpedProjectsFromSongBoard = (
+    entries: ShowbizMusicChartEntry[],
+  ): ShowbizMusicChartEntry[] => {
+    const filtered = entries.filter((entry) => {
+      if (entry.trackId) return true;
+      if (!entry.isStoryArtist) return true;
+      const tk = normalizeMatchKey(entry.title);
+      if (entry.releaseId && multiTrackProjectIds.has(entry.releaseId)) return false;
+      if (tk && multiTrackProjectTitleKeys.has(tk)) return false;
+      return true;
+    });
+    if (filtered.length === entries.length) return entries;
+    return filtered.map((e, idx) => ({ ...e, rank: idx + 1 }));
+  };
+  workingEconomy = {
+    ...workingEconomy,
+    billboard: stripLumpedProjectsFromSongBoard(workingEconomy.billboard || []),
+    billboardDaily: stripLumpedProjectsFromSongBoard(
+      workingEconomy.billboardDaily || [],
+    ),
+    melon: stripLumpedProjectsFromSongBoard(workingEconomy.melon || []),
+  };
+
+  // 1) Trích xuất thành tích BXH / Trending / Hot Trending / Viral / Billboard / Album từ cốt truyện gần đây
   const storyAchievements = extractStoryChartAndTrendingAchievements(state, phone);
-  const releaseMapByTitle = new Map(
-    existingReleases.map((r) => [normalizeMatchKey(r.title), r]),
-  );
   for (const ach of storyAchievements) {
-    const matchedRel = releaseMapByTitle.get(normalizeMatchKey(ach.title));
-    if (ach.scope === 'billboard') {
+    const achTitleKey = normalizeMatchKey(ach.title);
+    const matchedRel = releaseMapByTitle.get(achTitleKey);
+    const matchedTrackOwner = trackOwnerByTitle.get(achTitleKey);
+    const isAlbumAchievement =
+      /(billboard\s*200|bxh\s*album|album\s*chart|mixtape|top\s*albums)/i.test(
+        ach.chartName || '',
+      ) || Boolean(matchedRel && isMultiTrackProjectRelease(matchedRel));
+
+    if (isAlbumAchievement && (ach.scope === 'billboard' || ach.scope === 'regional')) {
       workingEconomy = {
         ...workingEconomy,
-        billboard: upsertMcEntryIntoChartBoard(workingEconomy.billboard || [], 'billboard', {
-          title: ach.title,
+        albums: upsertMcEntryIntoChartBoard(workingEconomy.albums || [], 'albums', {
+          title: matchedRel?.title || ach.title,
           artist: mcName,
           rank: ach.rank,
           storyNote: `${ach.chartName} #${ach.rank} (${ach.storyDateLabel || clockStamp.dateLabel})`,
           release: matchedRel,
         }),
       };
+    } else if (ach.scope === 'billboard') {
+      workingEconomy = {
+        ...workingEconomy,
+        billboard: upsertMcEntryIntoChartBoard(workingEconomy.billboard || [], 'billboard', {
+          title: matchedTrackOwner?.track.title || ach.title,
+          artist: mcName,
+          rank: ach.rank,
+          storyNote: `${ach.chartName} #${ach.rank} (${ach.storyDateLabel || clockStamp.dateLabel})`,
+          release: matchedTrackOwner?.release || matchedRel,
+          track: matchedTrackOwner?.track,
+        }),
+        billboardDaily: upsertMcEntryIntoChartBoard(
+          workingEconomy.billboardDaily || [],
+          'billboard_daily',
+          {
+            title: matchedTrackOwner?.track.title || ach.title,
+            artist: mcName,
+            rank: ach.rank,
+            storyNote: `${ach.chartName} #${ach.rank} (${ach.storyDateLabel || clockStamp.dateLabel})`,
+            release: matchedTrackOwner?.release || matchedRel,
+            track: matchedTrackOwner?.track,
+          },
+        ),
+      };
     } else if (ach.scope === 'regional') {
       workingEconomy = {
         ...workingEconomy,
         melon: upsertMcEntryIntoChartBoard(workingEconomy.melon || [], 'melon', {
-          title: ach.title,
+          title: matchedTrackOwner?.track.title || ach.title,
           artist: mcName,
           rank: ach.rank,
           storyNote: `${ach.chartName} #${ach.rank} (${ach.storyDateLabel || clockStamp.dateLabel})`,
-          release: matchedRel,
+          release: matchedTrackOwner?.release || matchedRel,
+          track: matchedTrackOwner?.track,
         }),
       };
     }
@@ -712,6 +857,12 @@ export function syncShowbizEcosystemFull(
       regionalByTitle.set(normalizeMatchKey(entry.title), entry);
     }
   }
+  const albumsByTitle = new Map<string, ShowbizMusicChartEntry>();
+  for (const entry of workingEconomy.albums || []) {
+    if (isMcChartEntry(entry, mcKeys, releaseTitleKeys)) {
+      albumsByTitle.set(normalizeMatchKey(entry.title), entry);
+    }
+  }
 
   const changes: string[] = [];
   let totalDeltaRoyaltyUsd = 0;
@@ -727,21 +878,11 @@ export function syncShowbizEcosystemFull(
 
   const updatedReleases: ShowbizMusicRelease[] = existingReleases.map((rel) => {
     const titleKey = normalizeMatchKey(rel.title);
-    const bbEntry = bbByTitle.get(titleKey);
-    const regEntry = regionalByTitle.get(titleKey);
+    const isProject = isMultiTrackProjectRelease(rel);
+    const albumEntry = isProject ? albumsByTitle.get(titleKey) : undefined;
+    const bbEntry = !isProject ? bbByTitle.get(titleKey) : undefined;
+    const regEntry = !isProject ? regionalByTitle.get(titleKey) : undefined;
 
-    const prevBbRank = rel.billboardCurrentRank;
-    const currentBbRank = bbEntry?.rank ?? rel.billboardCurrentRank;
-    const peakBbRank =
-      currentBbRank && rel.billboardPeakRank
-        ? Math.min(rel.billboardPeakRank, currentBbRank)
-        : currentBbRank || rel.billboardPeakRank;
-
-    let nextSpotifyStreams = Math.max(0, Number(rel.spotifyStreams) || 0);
-    let nextDailyStreams = Math.max(0, Number(rel.spotifyDailyStreams) || 0);
-    let nextViews = Math.max(0, Number(rel.viewsCount) || 0);
-    let nextLikes = Math.max(0, Number(rel.likesCount) || 0);
-    let nextShares = Math.max(0, Number(rel.sharesCount) || 0);
     const qualityMult =
       rel.audioQualityScore && rel.audioQualityScore >= 85
         ? 1.15
@@ -749,55 +890,181 @@ export function syncShowbizEcosystemFull(
           ? 1.07
           : 1;
 
-    const climbedRank =
-      Boolean(currentBbRank && prevBbRank && currentBbRank < prevBbRank) ||
-      Boolean(bbEntry && bbEntry.prevRank > bbEntry.rank);
+    let nextTracks: ShowbizReleaseTrackItem[] | undefined = rel.tracks;
+    let nextSpotifyStreams = Math.max(0, Number(rel.spotifyStreams) || 0);
+    let nextDailyStreams = Math.max(0, Number(rel.spotifyDailyStreams) || 0);
+    let nextViews = Math.max(0, Number(rel.viewsCount) || 0);
+    let nextLikes = Math.max(0, Number(rel.likesCount) || 0);
+    let nextShares = Math.max(0, Number(rel.sharesCount) || 0);
 
-    if (currentBbRank && currentBbRank >= 1 && currentBbRank <= 100) {
-      if (bestRankAcrossReleases === null || currentBbRank < bestRankAcrossReleases) {
-        bestRankAcrossReleases = currentBbRank;
+    const prevBbRank = rel.billboardCurrentRank;
+    let currentBbRank = bbEntry?.rank ?? rel.billboardCurrentRank;
+    let peakBbRank =
+      currentBbRank && rel.billboardPeakRank
+        ? Math.min(rel.billboardPeakRank, currentBbRank)
+        : currentBbRank || rel.billboardPeakRank;
+
+    const prevAlbumRank = rel.albumChartCurrentRank;
+    const currentAlbumRank = albumEntry?.rank ?? rel.albumChartCurrentRank;
+    const peakAlbumRank =
+      currentAlbumRank && rel.albumChartPeakRank
+        ? Math.min(rel.albumChartPeakRank, currentAlbumRank)
+        : currentAlbumRank || rel.albumChartPeakRank;
+
+    if (isProject && Array.isArray(rel.tracks) && rel.tracks.length > 0) {
+      const preparedTracks = ensureReleasePerTrackStats(rel);
+      let bestTrackBb: number | undefined;
+      let bestTrackPeakBb: number | undefined;
+
+      nextTracks = preparedTracks.map((tr) => {
+        const trKey = normalizeMatchKey(tr.title);
+        const trBb = bbByTitle.get(trKey);
+        const trReg = regionalByTitle.get(trKey);
+        let trStreams = Math.max(0, Number(tr.spotifyStreams) || 0);
+        let trDaily = Math.max(0, Number(tr.spotifyDailyStreams) || 0);
+        let trViews = Math.max(0, Number(tr.viewsCount) || 0);
+        const trBbRank = trBb?.rank ?? tr.billboardCurrentRank;
+        const trPeakBb =
+          trBbRank && tr.billboardPeakRank
+            ? Math.min(tr.billboardPeakRank, trBbRank)
+            : trBbRank || tr.billboardPeakRank;
+        const trRegRank = trReg?.rank ?? tr.melonCurrentRank;
+
+        if (trBbRank && trBbRank >= 1 && trBbRank <= 100) {
+          if (bestTrackBb === undefined || trBbRank < bestTrackBb) {
+            bestTrackBb = trBbRank;
+          }
+          if (trPeakBb && (bestTrackPeakBb === undefined || trPeakBb < bestTrackPeakBb)) {
+            bestTrackPeakBb = trPeakBb;
+          }
+          const floor = computeBillboardRankFloorMetrics(trBbRank);
+          trStreams = Math.max(trStreams, Math.round(floor.minSpotifyStreams * qualityMult));
+          trDaily = Math.max(trDaily, Math.round(floor.minDailyStreams * qualityMult));
+          trViews = Math.max(trViews, Math.round(floor.minYoutubeViews * qualityMult));
+          highestMonthlyListenersFloor = Math.max(
+            highestMonthlyListenersFloor,
+            Math.round(floor.minMonthlyListeners * qualityMult),
+          );
+        } else if (trRegRank && trRegRank >= 1 && trRegRank <= 100) {
+          const regFactor = Math.max(1, 101 - trRegRank);
+          trStreams = Math.max(
+            trStreams,
+            Math.round((150_000 + regFactor * 9_000) * qualityMult),
+          );
+          trDaily = Math.max(
+            trDaily,
+            Math.round((20_000 + regFactor * 1_050) * qualityMult),
+          );
+          trViews = Math.max(
+            trViews,
+            Math.round((95_000 + regFactor * 5_800) * qualityMult),
+          );
+        }
+
+        return {
+          ...tr,
+          spotifyStreams: trStreams,
+          spotifyDailyStreams: trDaily,
+          viewsCount: trViews,
+          ...(trBbRank ? { billboardCurrentRank: trBbRank } : {}),
+          ...(trPeakBb ? { billboardPeakRank: trPeakBb } : {}),
+          ...(trRegRank ? { melonCurrentRank: trRegRank } : {}),
+        };
+      });
+
+      const sumStreams = nextTracks.reduce((s, t) => s + (t.spotifyStreams || 0), 0);
+      const sumDaily = nextTracks.reduce((s, t) => s + (t.spotifyDailyStreams || 0), 0);
+      const sumViews = nextTracks.reduce((s, t) => s + (t.viewsCount || 0), 0);
+      nextSpotifyStreams = Math.max(nextSpotifyStreams, sumStreams);
+      nextDailyStreams = Math.max(nextDailyStreams, sumDaily);
+      nextViews = Math.max(nextViews, sumViews);
+
+      if (currentAlbumRank && currentAlbumRank >= 1 && currentAlbumRank <= 100) {
+        if (bestRankAcrossReleases === null || currentAlbumRank < bestRankAcrossReleases) {
+          bestRankAcrossReleases = currentAlbumRank;
+        }
+        const floor = computeBillboardRankFloorMetrics(currentAlbumRank);
+        const albumFloorStreams = Math.round(floor.minSpotifyStreams * 1.15 * qualityMult);
+        const albumFloorDaily = Math.round(floor.minDailyStreams * 1.1 * qualityMult);
+        if (nextSpotifyStreams < albumFloorStreams) {
+          nextSpotifyStreams = albumFloorStreams;
+          nextDailyStreams = Math.max(nextDailyStreams, albumFloorDaily);
+          nextTracks = ensureReleasePerTrackStats({
+            ...rel,
+            tracks: nextTracks,
+            spotifyStreams: nextSpotifyStreams,
+            spotifyDailyStreams: nextDailyStreams,
+            viewsCount: nextViews,
+          });
+        }
+        highestMonthlyListenersFloor = Math.max(
+          highestMonthlyListenersFloor,
+          Math.round(floor.minMonthlyListeners * qualityMult),
+        );
+        if (!prevAlbumRank || (prevAlbumRank && currentAlbumRank < prevAlbumRank)) {
+          totalYtSubsBoost += Math.round(floor.minYtSubsBoost * 0.45);
+          totalIgBoost += Math.round(floor.minIgBoost * 0.45);
+        }
       }
-      const floor = computeBillboardRankFloorMetrics(currentBbRank);
-      const climbBoost = climbedRank ? 1.16 : 1.0;
 
-      nextSpotifyStreams = Math.max(
-        nextSpotifyStreams,
-        Math.round(floor.minSpotifyStreams * qualityMult * climbBoost),
-      );
-      nextDailyStreams = Math.max(
-        nextDailyStreams,
-        Math.round(floor.minDailyStreams * qualityMult * climbBoost),
-      );
-      nextViews = Math.max(
-        nextViews,
-        Math.round(floor.minYoutubeViews * qualityMult * climbBoost),
-      );
+      currentBbRank = bestTrackBb;
+      peakBbRank = bestTrackPeakBb ?? peakBbRank;
+      if (bestTrackBb && (bestRankAcrossReleases === null || bestTrackBb < bestRankAcrossReleases)) {
+        bestRankAcrossReleases = bestTrackBb;
+      }
       nextLikes = Math.max(nextLikes, Math.round(nextViews * 0.085));
       nextShares = Math.max(nextShares, Math.round(nextViews * 0.018));
+    } else {
+      const climbedRank =
+        Boolean(currentBbRank && prevBbRank && currentBbRank < prevBbRank) ||
+        Boolean(bbEntry && bbEntry.prevRank > bbEntry.rank);
 
-      highestMonthlyListenersFloor = Math.max(
-        highestMonthlyListenersFloor,
-        Math.round(floor.minMonthlyListeners * qualityMult),
-      );
-      if (!prevBbRank || (prevBbRank && currentBbRank < prevBbRank)) {
-        totalYtSubsBoost += Math.round(floor.minYtSubsBoost * 0.55);
-        totalIgBoost += Math.round(floor.minIgBoost * 0.55);
+      if (currentBbRank && currentBbRank >= 1 && currentBbRank <= 100) {
+        if (bestRankAcrossReleases === null || currentBbRank < bestRankAcrossReleases) {
+          bestRankAcrossReleases = currentBbRank;
+        }
+        const floor = computeBillboardRankFloorMetrics(currentBbRank);
+        const climbBoost = climbedRank ? 1.16 : 1.0;
+
+        nextSpotifyStreams = Math.max(
+          nextSpotifyStreams,
+          Math.round(floor.minSpotifyStreams * qualityMult * climbBoost),
+        );
+        nextDailyStreams = Math.max(
+          nextDailyStreams,
+          Math.round(floor.minDailyStreams * qualityMult * climbBoost),
+        );
+        nextViews = Math.max(
+          nextViews,
+          Math.round(floor.minYoutubeViews * qualityMult * climbBoost),
+        );
+        nextLikes = Math.max(nextLikes, Math.round(nextViews * 0.085));
+        nextShares = Math.max(nextShares, Math.round(nextViews * 0.018));
+
+        highestMonthlyListenersFloor = Math.max(
+          highestMonthlyListenersFloor,
+          Math.round(floor.minMonthlyListeners * qualityMult),
+        );
+        if (!prevBbRank || (prevBbRank && currentBbRank < prevBbRank)) {
+          totalYtSubsBoost += Math.round(floor.minYtSubsBoost * 0.55);
+          totalIgBoost += Math.round(floor.minIgBoost * 0.55);
+        }
+      } else if (regEntry && regEntry.rank >= 1 && regEntry.rank <= 100) {
+        const regFactor = Math.max(1, 101 - regEntry.rank);
+        nextSpotifyStreams = Math.max(
+          nextSpotifyStreams,
+          Math.round((160_000 + regFactor * 9_500) * qualityMult),
+        );
+        nextDailyStreams = Math.max(
+          nextDailyStreams,
+          Math.round((22_000 + regFactor * 1_100) * qualityMult),
+        );
+        nextViews = Math.max(
+          nextViews,
+          Math.round((110_000 + regFactor * 6_200) * qualityMult),
+        );
+        nextLikes = Math.max(nextLikes, Math.round(nextViews * 0.08));
       }
-    } else if (regEntry && regEntry.rank >= 1 && regEntry.rank <= 100) {
-      const regFactor = Math.max(1, 101 - regEntry.rank);
-      nextSpotifyStreams = Math.max(
-        nextSpotifyStreams,
-        Math.round((160_000 + regFactor * 9_500) * qualityMult),
-      );
-      nextDailyStreams = Math.max(
-        nextDailyStreams,
-        Math.round((22_000 + regFactor * 1_100) * qualityMult),
-      );
-      nextViews = Math.max(
-        nextViews,
-        Math.round((110_000 + regFactor * 6_200) * qualityMult),
-      );
-      nextLikes = Math.max(nextLikes, Math.round(nextViews * 0.08));
     }
 
     const prevRoyaltyEarned = Math.max(0, Number(rel.royaltyEarnedUsd) || 0);
@@ -915,16 +1182,23 @@ export function syncShowbizEcosystemFull(
       nextSpotifyStreams !== (rel.spotifyStreams || 0) ||
       nextViews !== rel.viewsCount ||
       nextRoyaltyEarned !== prevRoyaltyEarned ||
-      currentBbRank !== prevBbRank;
+      currentBbRank !== prevBbRank ||
+      currentAlbumRank !== prevAlbumRank;
     if (didChange) {
       syncedReleasesCount += 1;
+      const rankSummary = currentAlbumRank
+        ? `BXH ${getMusicReleaseProjectLabel(rel.releaseType)} #${currentAlbumRank}${currentBbRank ? ` · Track BB #${currentBbRank}` : ''}`
+        : currentBbRank
+          ? `Billboard #${currentBbRank}`
+          : 'Catalog';
       changes.push(
-        `"${rel.title}": ${currentBbRank ? `Billboard #${currentBbRank}` : 'Catalog'} · Spotify ${formatCompactMediaCount(nextSpotifyStreams)} · YT ${formatCompactMediaCount(nextViews)} · Royalty ${formatUsd(prevRoyaltyEarned)} → ${formatUsd(nextRoyaltyEarned)}`,
+        `"${rel.title}": ${rankSummary} · Spotify ${formatCompactMediaCount(nextSpotifyStreams)} · YT ${formatCompactMediaCount(nextViews)} · Royalty ${formatUsd(prevRoyaltyEarned)} → ${formatUsd(nextRoyaltyEarned)}`,
       );
     }
 
     return {
       ...rel,
+      ...(nextTracks ? { tracks: nextTracks } : {}),
       spotifyStreams: nextSpotifyStreams,
       spotifyDailyStreams: nextDailyStreams,
       viewsCount: nextViews,
@@ -934,6 +1208,8 @@ export function syncShowbizEcosystemFull(
       royaltyPaidUsd: nextRoyaltyEarned,
       ...(currentBbRank ? { billboardCurrentRank: currentBbRank } : {}),
       ...(peakBbRank ? { billboardPeakRank: peakBbRank } : {}),
+      ...(currentAlbumRank ? { albumChartCurrentRank: currentAlbumRank } : {}),
+      ...(peakAlbumRank ? { albumChartPeakRank: peakAlbumRank } : {}),
       ...(existingMilestones.size > 0
         ? { syncedNewsMilestones: Array.from(existingMilestones) }
         : {}),
@@ -1038,25 +1314,70 @@ export function syncShowbizEcosystemFull(
     lastSyncedAt: now,
   };
 
-  // Đồng bộ lại các mục trên Billboard & Regional của Main (giữ đủ coverAvatarData, coverThumbData, coverMeta, streamsLabel)
-  const syncedBillboard = (workingEconomy.billboard || []).map((entry) => {
-    const matched = releaseByTitle.get(normalizeMatchKey(entry.title));
-    if (!matched || !isMcChartEntry(entry, mcKeys, releaseTitleKeys)) return entry;
+  // Đồng bộ lại các mục trên Billboard, Regional & Album/Mixtape của Main (giữ đủ ảnh bìa, streamsLabel theo đúng track hoặc album)
+  const updatedTrackLookup = new Map<
+    string,
+    { release: ShowbizMusicRelease; track: ShowbizReleaseTrackItem }
+  >();
+  for (const r of updatedReleases) {
+    for (const tr of r.tracks || []) {
+      updatedTrackLookup.set(normalizeMatchKey(tr.title), { release: r, track: tr });
+    }
+  }
+  const syncSongEntryWithCatalog = (
+    entry: ShowbizMusicChartEntry,
+  ): ShowbizMusicChartEntry => {
+    if (!isMcChartEntry(entry, mcKeys, releaseTitleKeys)) return entry;
+    const key = normalizeMatchKey(entry.title);
+    const trackHit = updatedTrackLookup.get(key);
+    if (trackHit) {
+      const { release: rel, track: tr } = trackHit;
+      return {
+        ...entry,
+        releaseId: rel.id,
+        trackId: tr.id,
+        parentReleaseTitle: rel.title,
+        releaseType: rel.releaseType,
+        streamsLabel: `${formatCompactMediaCount(tr.spotifyStreams || 0)} streams`,
+        ...(tr.featuredArtist || rel.featuringArtist
+          ? { featuringArtist: tr.featuredArtist || rel.featuringArtist }
+          : {}),
+        ...(rel.coverAvatarData ? { coverAvatarData: rel.coverAvatarData } : {}),
+        ...(rel.coverThumbData ? { coverThumbData: rel.coverThumbData } : {}),
+        ...(rel.coverDescription ? { coverDescription: rel.coverDescription } : {}),
+        ...(rel.coverMeta ? { coverMeta: rel.coverMeta } : {}),
+      };
+    }
+    const matched = releaseByTitle.get(key);
+    if (!matched) return entry;
     return {
       ...entry,
+      releaseId: matched.id,
+      releaseType: matched.releaseType,
       streamsLabel: `${formatCompactMediaCount(matched.spotifyStreams || 0)} streams`,
       ...(matched.coverAvatarData ? { coverAvatarData: matched.coverAvatarData } : {}),
       ...(matched.coverThumbData ? { coverThumbData: matched.coverThumbData } : {}),
       ...(matched.coverDescription ? { coverDescription: matched.coverDescription } : {}),
       ...(matched.coverMeta ? { coverMeta: matched.coverMeta } : {}),
     };
-  });
-  const syncedMelon = (workingEconomy.melon || []).map((entry) => {
+  };
+  const syncedBillboard = (workingEconomy.billboard || []).map(syncSongEntryWithCatalog);
+  const syncedMelon = (workingEconomy.melon || []).map(syncSongEntryWithCatalog);
+  const syncedAlbums = (workingEconomy.albums || []).map((entry) => {
+    if (!isMcChartEntry(entry, mcKeys, releaseTitleKeys)) return entry;
     const matched = releaseByTitle.get(normalizeMatchKey(entry.title));
-    if (!matched || !isMcChartEntry(entry, mcKeys, releaseTitleKeys)) return entry;
+    if (!matched) return entry;
+    const trackCount = Math.max(matched.tracks?.length || 0, entry.trackCount || 1);
+    const weeklyUnits = Math.max(
+      6_000,
+      Math.round(((matched.spotifyDailyStreams || (matched.spotifyStreams || 0) * 0.14) * 7) / 1_250),
+    );
     return {
       ...entry,
-      streamsLabel: `${formatCompactMediaCount(matched.spotifyStreams || 0)} streams`,
+      releaseId: matched.id,
+      trackCount,
+      releaseType: matched.releaseType,
+      streamsLabel: `${formatCompactMediaCount(weeklyUnits)} units · ${trackCount} bài`,
       ...(matched.coverAvatarData ? { coverAvatarData: matched.coverAvatarData } : {}),
       ...(matched.coverThumbData ? { coverThumbData: matched.coverThumbData } : {}),
       ...(matched.coverDescription ? { coverDescription: matched.coverDescription } : {}),
@@ -1117,6 +1438,7 @@ export function syncShowbizEcosystemFull(
     ...workingEconomy,
     billboard: syncedBillboard,
     melon: syncedMelon,
+    albums: syncedAlbums,
     personalBalanceUsd: nextPersonalBalance,
     transactions: nextTransactions,
     lastFullShowbizSyncAt: now,
@@ -1177,12 +1499,59 @@ export function syncShowbizEcosystemFull(
     forceRebuildRegion: false,
   });
   const spCharts = buildRegionSpotifyCharts(state, {
-    ...intermediatePhone,
+    ...phoneWithYtReplies,
     creatorStats: ytSynced.creatorStats,
   });
 
+  // Ghi ngược hạng Spotify riêng của từng Album/Mixtape và từng track lẻ vào musicReleases
+  const spAlbumRankByRelId = new Map<string, number>();
+  for (const e of spCharts.albums_100 || []) {
+    if (e.isMcTrack && e.releaseId) spAlbumRankByRelId.set(e.releaseId, e.rank);
+  }
+  const spGlobalRankByTrackId = new Map<string, number>();
+  for (const e of spCharts.global_100 || []) {
+    if (e.isMcTrack && e.trackId) spGlobalRankByTrackId.set(e.trackId, e.rank);
+  }
+  const spRegionalRankByTrackId = new Map<string, number>();
+  for (const e of spCharts.regional_100 || []) {
+    if (e.isMcTrack && e.trackId) spRegionalRankByTrackId.set(e.trackId, e.rank);
+  }
+  const releasesWithSpotifyRanks = updatedReleases.map((rel) => {
+    const spAlbumRank = spAlbumRankByRelId.get(rel.id) ?? rel.spotifyAlbumRank;
+    const spAlbumPeak =
+      spAlbumRank && rel.spotifyAlbumPeakRank
+        ? Math.min(rel.spotifyAlbumPeakRank, spAlbumRank)
+        : spAlbumRank || rel.spotifyAlbumPeakRank;
+    const nextTracksWithSp =
+      Array.isArray(rel.tracks) && rel.tracks.length > 0
+        ? rel.tracks.map((tr) => {
+            const gRank = spGlobalRankByTrackId.get(tr.id) ?? tr.spotifyGlobalRank;
+            const rRank = spRegionalRankByTrackId.get(tr.id) ?? tr.spotifyRegionalRank;
+            const bestSp =
+              gRank && rRank ? Math.min(gRank, rRank) : gRank || rRank;
+            const peakSp =
+              bestSp && tr.spotifyPeakRank
+                ? Math.min(tr.spotifyPeakRank, bestSp)
+                : bestSp || tr.spotifyPeakRank;
+            return {
+              ...tr,
+              ...(gRank ? { spotifyGlobalRank: gRank } : {}),
+              ...(rRank ? { spotifyRegionalRank: rRank } : {}),
+              ...(peakSp ? { spotifyPeakRank: peakSp } : {}),
+            };
+          })
+        : rel.tracks;
+    return {
+      ...rel,
+      ...(nextTracksWithSp ? { tracks: nextTracksWithSp } : {}),
+      ...(spAlbumRank ? { spotifyAlbumRank: spAlbumRank } : {}),
+      ...(spAlbumPeak ? { spotifyAlbumPeakRank: spAlbumPeak } : {}),
+    };
+  });
+
   const nextPhone: ShowbizPhoneState = {
-    ...intermediatePhone,
+    ...phoneWithYtReplies,
+    musicReleases: releasesWithSpotifyRanks,
     creatorStats: {
       ...ytSynced.creatorStats,
       spotifyMonthlyListeners: nextMonthlyListeners,

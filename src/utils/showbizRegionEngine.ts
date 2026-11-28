@@ -6,8 +6,10 @@ import type {
   ShowbizMusicChartBoard,
   ShowbizMusicChartEntry,
   ShowbizMusicRelease,
+  ShowbizMusicReleaseType,
   ShowbizPhoneState,
   ShowbizRegionId,
+  ShowbizReleaseTrackItem,
   ShowbizSpotifyChartEntry,
   ShowbizSpotifyChartId,
   ShowbizYoutubeChannelEntry,
@@ -1102,10 +1104,265 @@ function stableSeedHash(text: string): number {
 }
 
 /**
- * Xây dựng BXH Spotify thực tế (Global 100, Regional 100, Viral 50, Genre 100).
- * QUY TẮC CHỐNG ƯU TIÊN TUYỆT ĐỐI:
- * - Nhạc của Main CHỈ xuất hiện trong BXH nếu `spotifyDailyStreams` thực tế vượt mốc #100/#50 của bảng đó!
- * - Nếu chưa đủ, trả về danh sách 100 bài thuần thực tế thị trường và Main hiển thị ngoài Top 100.
+ * Xác định bản phát hành là dự án nhiều bài (Mixtape / Album / EP hoặc có từ 2 track trở lên)
+ * để xếp hạng dự án tại BXH Album / Mixtape riêng, đồng thời tách từng track vào BXH Ca khúc.
+ */
+export function isMultiTrackProjectRelease(
+  rel: Pick<ShowbizMusicRelease, 'releaseType' | 'tracks'> | null | undefined,
+): boolean {
+  if (!rel) return false;
+  if (
+    rel.releaseType === 'mixtape' ||
+    rel.releaseType === 'album' ||
+    rel.releaseType === 'ep'
+  ) {
+    return true;
+  }
+  return Array.isArray(rel.tracks) && rel.tracks.length >= 2;
+}
+
+export function getMusicReleaseProjectLabel(
+  releaseType?: ShowbizMusicReleaseType,
+): string {
+  switch (releaseType) {
+    case 'mixtape':
+      return 'Mixtape';
+    case 'album':
+      return 'Album';
+    case 'ep':
+      return 'EP';
+    case 'mv':
+      return 'MV Official';
+    case 'demo':
+      return 'Demo';
+    case 'live':
+      return 'Live';
+    default:
+      return 'Single';
+  }
+}
+
+/**
+ * Bảo đảm mỗi track trong Mixtape / Album / EP có chỉ số stream & lượt xem độc lập,
+ * bám sát tổng chỉ số của dự án mà không gom 3 bài thành 1 cục.
+ */
+export function ensureReleasePerTrackStats(
+  rel: ShowbizMusicRelease,
+): ShowbizReleaseTrackItem[] {
+  const tracks = Array.isArray(rel.tracks) ? rel.tracks : [];
+  if (tracks.length === 0) return [];
+
+  const totalStreams = Math.max(0, Math.round(rel.spotifyStreams || 0));
+  const totalDaily = Math.max(
+    0,
+    Math.round(
+      rel.spotifyDailyStreams ||
+        (totalStreams > 0 ? totalStreams * 0.14 : (rel.viewsCount || 0) * 0.12),
+    ),
+  );
+  const totalViews = Math.max(0, Math.round(rel.viewsCount || 0));
+
+  const weights = tracks.map((tr, idx) => {
+    const h = stableSeedHash(`${rel.id}_${tr.id}_${tr.title}_${idx}`);
+    const leadBoost = idx === 0 ? 1.28 : idx === 1 ? 1.08 : 0.96;
+    const featBoost = tr.featuredArtist?.trim() ? 1.18 : 1.0;
+    const naturalVar = 0.84 + ((h % 35) / 100);
+    return leadBoost * featBoost * naturalVar;
+  });
+  const weightSum = weights.reduce((s, w) => s + w, 0) || 1;
+
+  const existingStreamsSum = tracks.reduce(
+    (s, tr) => s + (typeof tr.spotifyStreams === 'number' && tr.spotifyStreams > 0 ? tr.spotifyStreams : 0),
+    0,
+  );
+  const existingDailySum = tracks.reduce(
+    (s, tr) => s + (typeof tr.spotifyDailyStreams === 'number' && tr.spotifyDailyStreams > 0 ? tr.spotifyDailyStreams : 0),
+    0,
+  );
+  const existingViewsSum = tracks.reduce(
+    (s, tr) => s + (typeof tr.viewsCount === 'number' && tr.viewsCount > 0 ? tr.viewsCount : 0),
+    0,
+  );
+
+  const allHaveStreams =
+    existingStreamsSum > 0 &&
+    tracks.every((tr) => typeof tr.spotifyStreams === 'number' && tr.spotifyStreams > 0);
+  const allHaveDaily =
+    existingDailySum > 0 &&
+    tracks.every((tr) => typeof tr.spotifyDailyStreams === 'number' && tr.spotifyDailyStreams > 0);
+  const allHaveViews =
+    existingViewsSum > 0 &&
+    tracks.every((tr) => typeof tr.viewsCount === 'number' && tr.viewsCount > 0);
+
+  const streamsScale =
+    allHaveStreams && totalStreams > existingStreamsSum
+      ? totalStreams / existingStreamsSum
+      : 1;
+  const dailyScale =
+    allHaveDaily && totalDaily > existingDailySum
+      ? totalDaily / existingDailySum
+      : 1;
+  const viewsScale =
+    allHaveViews && totalViews > existingViewsSum
+      ? totalViews / existingViewsSum
+      : 1;
+
+  return tracks.map((tr, idx) => {
+    const share = weights[idx] / weightSum;
+    const trackStreams = allHaveStreams
+      ? Math.max(1, Math.round((tr.spotifyStreams || 0) * streamsScale))
+      : Math.max(
+          tr.spotifyStreams || 0,
+          totalStreams > 0 ? Math.max(1, Math.round(totalStreams * share)) : 0,
+        );
+    const trackDaily = allHaveDaily
+      ? Math.max(1, Math.round((tr.spotifyDailyStreams || 0) * dailyScale))
+      : Math.max(
+          tr.spotifyDailyStreams || 0,
+          totalDaily > 0 ? Math.max(1, Math.round(totalDaily * share)) : 0,
+        );
+    const trackViews = allHaveViews
+      ? Math.max(1, Math.round((tr.viewsCount || 0) * viewsScale))
+      : Math.max(
+          tr.viewsCount || 0,
+          totalViews > 0 ? Math.max(1, Math.round(totalViews * share)) : 0,
+        );
+    return {
+      ...tr,
+      spotifyStreams: trackStreams,
+      spotifyDailyStreams: Math.min(trackStreams || trackDaily, trackDaily),
+      viewsCount: trackViews,
+    };
+  });
+}
+
+interface RawAlbumSeed {
+  title: string;
+  artist: string;
+  genre: string;
+  trackCount: number;
+  releaseType: 'album' | 'mixtape' | 'ep';
+  dailyStreams: number;
+  totalStreams: number;
+}
+
+const GLOBAL_ALBUM_SEEDS: ReadonlyArray<RawAlbumSeed> = [
+  { title: 'GNX', artist: 'Kendrick Lamar', genre: 'West Coast Hip-Hop', trackCount: 12, releaseType: 'album', dailyStreams: 28_400_000, totalStreams: 3_420_000_000 },
+  { title: 'DeBÍ TiRAR MáS FOToS', artist: 'Bad Bunny', genre: 'Latin / Reggaeton', trackCount: 17, releaseType: 'album', dailyStreams: 26_100_000, totalStreams: 2_980_000_000 },
+  { title: 'SOS Deluxe: LANA', artist: 'SZA', genre: 'R&B / Alt-R&B', trackCount: 38, releaseType: 'album', dailyStreams: 22_900_000, totalStreams: 6_410_000_000 },
+  { title: 'HIT ME HARD AND SOFT', artist: 'Billie Eilish', genre: 'Alt-Pop', trackCount: 10, releaseType: 'album', dailyStreams: 21_600_000, totalStreams: 4_850_000_000 },
+  { title: 'Short n\' Sweet', artist: 'Sabrina Carpenter', genre: 'Pop', trackCount: 12, releaseType: 'album', dailyStreams: 20_400_000, totalStreams: 4_120_000_000 },
+  { title: 'MUSIC', artist: 'Playboi Carti', genre: 'Rage / Trap', trackCount: 30, releaseType: 'album', dailyStreams: 19_800_000, totalStreams: 1_960_000_000 },
+  { title: 'Hurry Up Tomorrow', artist: 'The Weeknd', genre: 'R&B / Synth-Pop', trackCount: 22, releaseType: 'album', dailyStreams: 18_900_000, totalStreams: 2_310_000_000 },
+  { title: 'THE TORTURED POETS DEPARTMENT', artist: 'Taylor Swift', genre: 'Pop / Synth-Pop', trackCount: 31, releaseType: 'album', dailyStreams: 18_200_000, totalStreams: 6_890_000_000 },
+  { title: 'CHROMAKOPIA', artist: 'Tyler, The Creator', genre: 'Alternative Hip-Hop', trackCount: 14, releaseType: 'album', dailyStreams: 16_700_000, totalStreams: 2_540_000_000 },
+  { title: 'UTOPIA', artist: 'Travis Scott', genre: 'Trap / Psychedelic Rap', trackCount: 19, releaseType: 'album', dailyStreams: 15_900_000, totalStreams: 5_210_000_000 },
+  { title: 'MAYHEM', artist: 'Lady Gaga', genre: 'Pop / Dance', trackCount: 14, releaseType: 'album', dailyStreams: 15_200_000, totalStreams: 1_780_000_000 },
+  { title: 'rosie', artist: 'ROSÉ', genre: 'Pop / Ballad', trackCount: 12, releaseType: 'album', dailyStreams: 14_600_000, totalStreams: 2_690_000_000 },
+  { title: 'Ruby', artist: 'JENNIE', genre: 'Pop / Hip-Hop / R&B', trackCount: 15, releaseType: 'album', dailyStreams: 14_100_000, totalStreams: 1_640_000_000 },
+  { title: 'Alter Ego', artist: 'LISA', genre: 'Pop / Rap', trackCount: 15, releaseType: 'album', dailyStreams: 13_400_000, totalStreams: 1_510_000_000 },
+  { title: 'WE DON\'T TRUST YOU', artist: 'Future & Metro Boomin', genre: 'Trap / Hip-Hop', trackCount: 17, releaseType: 'album', dailyStreams: 12_800_000, totalStreams: 2_890_000_000 },
+  { title: 'BRAT', artist: 'Charli xcx', genre: 'Hyperpop / Club', trackCount: 15, releaseType: 'album', dailyStreams: 11_900_000, totalStreams: 2_420_000_000 },
+  { title: 'The Rise and Fall of a Midwest Princess', artist: 'Chappell Roan', genre: 'Pop / Synth-Pop', trackCount: 14, releaseType: 'album', dailyStreams: 11_400_000, totalStreams: 2_840_000_000 },
+  { title: 'HARDSTONE PSYCHO', artist: 'Don Toliver', genre: 'Trap / Cloudrap', trackCount: 16, releaseType: 'album', dailyStreams: 10_600_000, totalStreams: 1_920_000_000 },
+  { title: 'A Great Chaos', artist: 'Ken Carson', genre: 'Rage / Trap', trackCount: 18, releaseType: 'album', dailyStreams: 9_800_000, totalStreams: 1_680_000_000 },
+  { title: 'MIXTAPE PLUTO', artist: 'Future', genre: 'Trap / Mixtape', trackCount: 17, releaseType: 'mixtape', dailyStreams: 9_300_000, totalStreams: 1_190_000_000 },
+  { title: 'DAYS BEFORE RODEO', artist: 'Travis Scott', genre: 'Trap / Mixtape', trackCount: 12, releaseType: 'mixtape', dailyStreams: 8_900_000, totalStreams: 1_450_000_000 },
+  { title: '2093', artist: 'Yeat', genre: 'Rage / Experimental', trackCount: 22, releaseType: 'album', dailyStreams: 8_400_000, totalStreams: 1_320_000_000 },
+  { title: 'For All The Dogs', artist: 'Drake', genre: 'Hip-Hop / R&B', trackCount: 23, releaseType: 'album', dailyStreams: 8_100_000, totalStreams: 3_620_000_000 },
+  { title: 'Blonde', artist: 'Frank Ocean', genre: 'Alt-R&B / Indie', trackCount: 17, releaseType: 'album', dailyStreams: 7_800_000, totalStreams: 7_250_000_000 },
+  { title: 'eternal sunshine', artist: 'Ariana Grande', genre: 'Pop / R&B', trackCount: 13, releaseType: 'album', dailyStreams: 7_500_000, totalStreams: 2_910_000_000 },
+  { title: 'GUTS', artist: 'Olivia Rodrigo', genre: 'Pop Rock / Alt', trackCount: 12, releaseType: 'album', dailyStreams: 7_200_000, totalStreams: 3_480_000_000 },
+  { title: 'american dream', artist: '21 Savage', genre: 'Trap / Hip-Hop', trackCount: 15, releaseType: 'album', dailyStreams: 6_800_000, totalStreams: 2_010_000_000 },
+  { title: 'COWBOY CARTER', artist: 'Beyoncé', genre: 'Country / Pop', trackCount: 27, releaseType: 'album', dailyStreams: 6_400_000, totalStreams: 2_380_000_000 },
+  { title: 'good kid, m.A.A.d city', artist: 'Kendrick Lamar', genre: 'West Coast Hip-Hop', trackCount: 12, releaseType: 'album', dailyStreams: 6_100_000, totalStreams: 8_940_000_000 },
+  { title: 'ASTROWORLD', artist: 'Travis Scott', genre: 'Trap / Cloudrap', trackCount: 17, releaseType: 'album', dailyStreams: 5_900_000, totalStreams: 9_450_000_000 },
+  { title: 'Graduation', artist: 'Kanye West', genre: 'Hip-Hop', trackCount: 13, releaseType: 'album', dailyStreams: 5_700_000, totalStreams: 9_120_000_000 },
+  { title: 'If You\'re Reading This It\'s Too Late', artist: 'Drake', genre: 'Hip-Hop / Mixtape', trackCount: 17, releaseType: 'mixtape', dailyStreams: 5_400_000, totalStreams: 5_640_000_000 },
+  { title: 'Live.Love.A$AP', artist: 'A$AP Rocky', genre: 'Cloudrap / Mixtape', trackCount: 16, releaseType: 'mixtape', dailyStreams: 5_100_000, totalStreams: 2_180_000_000 },
+  { title: 'Whole Lotta Red', artist: 'Playboi Carti', genre: 'Rage / Trap', trackCount: 24, releaseType: 'album', dailyStreams: 4_900_000, totalStreams: 4_720_000_000 },
+  { title: 'Die Lit', artist: 'Playboi Carti', genre: 'Trap / Cloudrap', trackCount: 19, releaseType: 'album', dailyStreams: 4_600_000, totalStreams: 4_190_000_000 },
+  { title: 'House of Balloons', artist: 'The Weeknd', genre: 'Alt-R&B / Mixtape', trackCount: 9, releaseType: 'mixtape', dailyStreams: 4_350_000, totalStreams: 3_120_000_000 },
+  { title: '1999', artist: 'Joey Bada$$', genre: 'Boom Bap / Mixtape', trackCount: 15, releaseType: 'mixtape', dailyStreams: 4_100_000, totalStreams: 1_960_000_000 },
+  { title: 'Acid Rap', artist: 'Chance the Rapper', genre: 'Hip-Hop / Mixtape', trackCount: 13, releaseType: 'mixtape', dailyStreams: 3_850_000, totalStreams: 1_740_000_000 },
+  { title: 'Faces', artist: 'Mac Miller', genre: 'Cloudrap / Mixtape', trackCount: 24, releaseType: 'mixtape', dailyStreams: 3_620_000, totalStreams: 1_890_000_000 },
+  { title: 'ALLIGATOR BITES NEVER HEAL', artist: 'Doechii', genre: 'Hip-Hop / Mixtape', trackCount: 19, releaseType: 'mixtape', dailyStreams: 3_510_000, totalStreams: 1_120_000_000 },
+];
+
+const REGIONAL_EXTRA_ALBUM_SEEDS: Record<ShowbizRegionId, ReadonlyArray<RawAlbumSeed>> = {
+  us_west_global: [
+    { title: 'Blue Lips', artist: 'ScHoolboy Q', genre: 'West Coast Hip-Hop', trackCount: 18, releaseType: 'album', dailyStreams: 4_400_000, totalStreams: 940_000_000 },
+    { title: 'Dark Times', artist: 'Vince Staples', genre: 'West Coast Hip-Hop', trackCount: 13, releaseType: 'album', dailyStreams: 3_950_000, totalStreams: 780_000_000 },
+    { title: 'MUSTARD: Faith Of A Mustard Seed', artist: 'Mustard', genre: 'West Coast Hip-Hop', trackCount: 14, releaseType: 'album', dailyStreams: 3_700_000, totalStreams: 690_000_000 },
+    { title: 'Crenshaw', artist: 'Nipsey Hussle', genre: 'West Coast / Mixtape', trackCount: 21, releaseType: 'mixtape', dailyStreams: 3_420_000, totalStreams: 840_000_000 },
+    { title: 'My Krazy Life', artist: 'YG', genre: 'West Coast Hip-Hop', trackCount: 14, releaseType: 'album', dailyStreams: 3_250_000, totalStreams: 1_310_000_000 },
+    { title: 'The Chronic', artist: 'Dr. Dre', genre: 'West Coast Hip-Hop', trackCount: 16, releaseType: 'album', dailyStreams: 3_120_000, totalStreams: 2_650_000_000 },
+  ],
+  us_east_global: [
+    { title: 'Might Delete Later', artist: 'J. Cole', genre: 'East Coast / Mixtape', trackCount: 12, releaseType: 'mixtape', dailyStreams: 4_550_000, totalStreams: 960_000_000 },
+    { title: 'B4.DA.$$', artist: 'Joey Bada$$', genre: 'East Coast Hip-Hop', trackCount: 17, releaseType: 'album', dailyStreams: 3_640_000, totalStreams: 1_180_000_000 },
+    { title: 'Pink Friday 2', artist: 'Nicki Minaj', genre: 'Hip-Hop / Pop', trackCount: 22, releaseType: 'album', dailyStreams: 4_120_000, totalStreams: 1_890_000_000 },
+    { title: 'Meet The Woo 2', artist: 'Pop Smoke', genre: 'NY Drill / Mixtape', trackCount: 13, releaseType: 'mixtape', dailyStreams: 3_880_000, totalStreams: 2_340_000_000 },
+  ],
+  global_international: [
+    { title: 'Radical Optimism', artist: 'Dua Lipa', genre: 'Pop / Dance', trackCount: 11, releaseType: 'album', dailyStreams: 5_200_000, totalStreams: 1_640_000_000 },
+    { title: 'Mañana Será Bonito', artist: 'KAROL G', genre: 'Latin Pop', trackCount: 17, releaseType: 'album', dailyStreams: 5_850_000, totalStreams: 4_720_000_000 },
+    { title: 'Moon Music', artist: 'Coldplay', genre: 'Pop Rock', trackCount: 10, releaseType: 'album', dailyStreams: 4_750_000, totalStreams: 1_190_000_000 },
+    { title: 'LUNGU BOY', artist: 'Asake', genre: 'Afrobeats', trackCount: 15, releaseType: 'album', dailyStreams: 4_200_000, totalStreams: 980_000_000 },
+  ],
+  kpop_korea: [
+    { title: 'Übermensch', artist: 'G-DRAGON', genre: 'K-Pop / Hip-Hop', trackCount: 8, releaseType: 'album', dailyStreams: 12_400_000, totalStreams: 1_340_000_000 },
+    { title: 'Whiplash - The 5th Mini Album', artist: 'aespa', genre: 'K-Pop / Hyperpop', trackCount: 6, releaseType: 'ep', dailyStreams: 11_800_000, totalStreams: 1_520_000_000 },
+    { title: 'Armageddon - The 1st Album', artist: 'aespa', genre: 'K-Pop / Synth', trackCount: 10, releaseType: 'album', dailyStreams: 10_900_000, totalStreams: 1_940_000_000 },
+    { title: 'Get Up', artist: 'NewJeans', genre: 'K-Pop / Jersey Club', trackCount: 6, releaseType: 'ep', dailyStreams: 10_400_000, totalStreams: 2_680_000_000 },
+    { title: 'BORN PINK', artist: 'BLACKPINK', genre: 'K-Pop / Hip-Hop', trackCount: 8, releaseType: 'album', dailyStreams: 9_900_000, totalStreams: 3_450_000_000 },
+    { title: 'SPILL THE FEELS', artist: 'SEVENTEEN', genre: 'K-Pop / Pop', trackCount: 6, releaseType: 'ep', dailyStreams: 9_100_000, totalStreams: 1_190_000_000 },
+    { title: 'The Winning', artist: 'IU', genre: 'K-Ballad / Pop', trackCount: 5, releaseType: 'ep', dailyStreams: 8_700_000, totalStreams: 1_410_000_000 },
+    { title: 'Band Aid', artist: 'DAY6', genre: 'K-Rock / Band', trackCount: 8, releaseType: 'ep', dailyStreams: 8_200_000, totalStreams: 1_120_000_000 },
+    { title: 'ATE', artist: 'Stray Kids', genre: 'K-Pop / Trap', trackCount: 8, releaseType: 'ep', dailyStreams: 7_900_000, totalStreams: 1_640_000_000 },
+    { title: 'GOLDEN', artist: 'Jung Kook', genre: 'Pop / R&B', trackCount: 11, releaseType: 'album', dailyStreams: 7_600_000, totalStreams: 4_850_000_000 },
+    { title: 'MUSE', artist: 'Jimin', genre: 'K-Pop / Pop', trackCount: 7, releaseType: 'album', dailyStreams: 7_400_000, totalStreams: 2_760_000_000 },
+    { title: 'DRIP', artist: 'BABYMONSTER', genre: 'K-Pop / Hip-Hop', trackCount: 9, releaseType: 'album', dailyStreams: 6_900_000, totalStreams: 980_000_000 },
+    { title: 'I SWAY', artist: '(G)I-DLE', genre: 'K-Pop', trackCount: 4, releaseType: 'ep', dailyStreams: 6_400_000, totalStreams: 820_000_000 },
+    { title: 'CRAZY', artist: 'LE SSERAFIM', genre: 'K-Pop / Club', trackCount: 5, releaseType: 'ep', dailyStreams: 6_100_000, totalStreams: 910_000_000 },
+  ],
+  vpop_vietnam: [
+    { title: 'Bảo Tàng Của Nuối Tiếc', artist: 'Vũ.', genre: 'V-Pop / Ballad / Indie', trackCount: 10, releaseType: 'album', dailyStreams: 2_450_000, totalStreams: 280_000_000 },
+    { title: 'LOI CHOI: The Neo Pop Punk', artist: 'Wren Evans', genre: 'V-Pop / Alt-Pop', trackCount: 11, releaseType: 'album', dailyStreams: 2_180_000, totalStreams: 340_000_000 },
+    { title: 'Ai Cũng Phải Bắt Đầu Từ Đâu Đó', artist: 'HIEUTHUHAI', genre: 'V-Rap / Hip-Hop', trackCount: 13, releaseType: 'album', dailyStreams: 2_050_000, totalStreams: 310_000_000 },
+    { title: 'ái', artist: 'tlinh', genre: 'V-R&B / Pop', trackCount: 12, releaseType: 'album', dailyStreams: 1_920_000, totalStreams: 295_000_000 },
+    { title: 'Đánh Đổi', artist: 'Obito', genre: 'V-Rap / Cloudrap', trackCount: 20, releaseType: 'album', dailyStreams: 1_840_000, totalStreams: 265_000_000 },
+    { title: 'Bật Nó Lên', artist: 'SOOBIN', genre: 'V-R&B / Pop', trackCount: 10, releaseType: 'album', dailyStreams: 1_760_000, totalStreams: 220_000_000 },
+    { title: '99%', artist: 'MCK', genre: 'V-Rap / Trap', trackCount: 16, releaseType: 'album', dailyStreams: 1_710_000, totalStreams: 390_000_000 },
+    { title: 'FLVR', artist: 'tlinh & Low G', genre: 'V-Rap / EP', trackCount: 5, releaseType: 'ep', dailyStreams: 1_580_000, totalStreams: 145_000_000 },
+    { title: 'm-tp M-TP', artist: 'Sơn Tùng M-TP', genre: 'V-Pop', trackCount: 18, releaseType: 'album', dailyStreams: 1_520_000, totalStreams: 520_000_000 },
+    { title: '421', artist: 'Karik', genre: 'V-Rap / Hip-Hop', trackCount: 14, releaseType: 'album', dailyStreams: 1_360_000, totalStreams: 175_000_000 },
+    { title: 'L2K Mixtape', artist: 'Low G', genre: 'V-Rap / Mixtape', trackCount: 9, releaseType: 'mixtape', dailyStreams: 1_280_000, totalStreams: 162_000_000 },
+    { title: 'Từng Ngày Như Mãi Mãi', artist: 'buitruonglinh', genre: 'V-Pop / Ballad', trackCount: 10, releaseType: 'album', dailyStreams: 1_190_000, totalStreams: 158_000_000 },
+  ],
+  uk_europe: [
+    { title: 'CAN\'T RUSH GREATNESS', artist: 'Central Cee', genre: 'UK Drill / Rap', trackCount: 17, releaseType: 'album', dailyStreams: 9_800_000, totalStreams: 1_120_000_000 },
+    { title: '23', artist: 'Central Cee', genre: 'UK Drill / Mixtape', trackCount: 15, releaseType: 'mixtape', dailyStreams: 6_400_000, totalStreams: 1_940_000_000 },
+    { title: 'My 21st Century Blues', artist: 'RAYE', genre: 'UK R&B / Pop', trackCount: 15, releaseType: 'album', dailyStreams: 5_900_000, totalStreams: 1_780_000_000 },
+    { title: 'ten days', artist: 'Fred again..', genre: 'UK Electronic', trackCount: 10, releaseType: 'album', dailyStreams: 5_400_000, totalStreams: 980_000_000 },
+    { title: 'We\'re All Alone in This Together', artist: 'Dave', genre: 'UK Rap', trackCount: 12, releaseType: 'album', dailyStreams: 4_800_000, totalStreams: 1_850_000_000 },
+  ],
+  jpop_japan: [
+    { title: 'LOST CORNER', artist: 'Kenshi Yonezu', genre: 'J-Pop / Alt', trackCount: 20, releaseType: 'album', dailyStreams: 8_900_000, totalStreams: 1_620_000_000 },
+    { title: 'THE BOOK 3', artist: 'YOASOBI', genre: 'J-Pop', trackCount: 10, releaseType: 'ep', dailyStreams: 8_400_000, totalStreams: 2_380_000_000 },
+    { title: 'HELP EVER HURT NEVER', artist: 'Fujii Kaze', genre: 'J-R&B / City Pop', trackCount: 11, releaseType: 'album', dailyStreams: 7_600_000, totalStreams: 2_190_000_000 },
+    { title: 'Replica', artist: 'Vaundy', genre: 'J-Rock / Pop', trackCount: 35, releaseType: 'album', dailyStreams: 7_100_000, totalStreams: 1_940_000_000 },
+    { title: 'ANTENNA', artist: 'Mrs. GREEN APPLE', genre: 'J-Pop / Rock', trackCount: 13, releaseType: 'album', dailyStreams: 6_800_000, totalStreams: 1_780_000_000 },
+  ],
+};
+
+/**
+ * Xây dựng BXH Spotify thực tế (Global 100, Regional 100, Viral 50, Genre 100, Albums/Mixtapes 100).
+ * QUY TẮC TÁCH BXH ALBUM / MIXTAPE & CHỐNG GOM CỤC:
+ * - Bản Mixtape / Album / EP nhiều bài KHÔNG bị đẩy gom 1 cục vào BXH Ca khúc (Global/Regional/Viral/Genre).
+ * - Thay vào đó:
+ *   1) Chính bản Mixtape / Album / EP xếp hạng riêng tại bảng `albums_100` (BXH Album / Mixtape).
+ *   2) Từng bài (track) bên trong Mixtape / Album / EP có chỉ số stream riêng và tranh hạng độc lập trên các BXH Ca khúc!
  */
 export function buildRegionSpotifyCharts(
   state: ArkState,
@@ -1113,12 +1370,12 @@ export function buildRegionSpotifyCharts(
 ): Record<ShowbizSpotifyChartId, ShowbizSpotifyChartEntry[]> {
   const region = resolveShowbizRegion(state, phone);
   const meta = getShowbizRegionMeta(region);
-  const releases = (phone.musicReleases || []).filter((r) =>
-    !r.distributedPlatforms || r.distributedPlatforms.includes('spotify'),
+  const releases = (phone.musicReleases || []).filter(
+    (r) => !r.distributedPlatforms || r.distributedPlatforms.includes('spotify'),
   );
 
   const buildBoard = (
-    board: ShowbizSpotifyChartId,
+    board: Exclude<ShowbizSpotifyChartId, 'albums_100'>,
     targetCount: number,
     cutoffDaily: number,
     scaleFactor: number,
@@ -1151,7 +1408,6 @@ export function buildRegionSpotifyCharts(
       }
     }
 
-    // Với Spotify Top 100 South Korea, giữ ưu tiên nhạc Hàn Quốc/K-Pop (chỉ lấy một vài bản global crossover nếu còn thiếu)
     const shouldSkipGlobalBulk =
       board === 'regional_100' && region === 'kpop_korea' && rawList.length >= 45;
     if (!shouldSkipGlobalBulk) {
@@ -1161,7 +1417,6 @@ export function buildRegionSpotifyCharts(
       }
     }
 
-    // Pad up to targetCount with authentic regional catalog items (never VN artists in US/Global!)
     const fillers = EXTRA_CATALOG_TITLES[region] || EXTRA_CATALOG_TITLES.us_west_global;
     let idx = 0;
     const MAX_FILL_ITERS = 4000;
@@ -1195,9 +1450,64 @@ export function buildRegionSpotifyCharts(
       idx += 1;
     }
 
-    // Strict Anti-Privilege check: only include MC's Spotify tracks if their REAL daily streams >= cutoffDaily!
+    // Strict Anti-Privilege + Split Multi-Track rule:
+    // Multi-track Mixtape / Album / EP projects NEVER enter song charts as one lumped blob;
+    // each individual track competes independently with its own daily streams!
     const qualifyingMcTracks: Array<ShowbizSpotifyChartEntry> = [];
     for (const rel of releases) {
+      const daysSinceRelease = Math.max(
+        1,
+        Math.round((Date.now() - rel.createdAt) / 86_400_000) + 1,
+      );
+      const isProject = isMultiTrackProjectRelease(rel);
+
+      if (isProject) {
+        const tracks = ensureReleasePerTrackStats(rel);
+        const projLabel = getMusicReleaseProjectLabel(rel.releaseType);
+        for (const tr of tracks) {
+          const trackDaily = Math.max(
+            0,
+            Math.round(
+              tr.spotifyDailyStreams ||
+                (tr.spotifyStreams ? tr.spotifyStreams * 0.14 : 0),
+            ),
+          );
+          if (trackDaily >= cutoffDaily) {
+            qualifyingMcTracks.push({
+              id: `sp_${board}_mc_${rel.id}_${tr.id}`,
+              board,
+              rank: targetCount,
+              prevRank: targetCount + 4,
+              peakRank: tr.spotifyPeakRank || targetCount,
+              daysOnChart: daysSinceRelease,
+              title: tr.title,
+              artist: rel.artistName,
+              dailyStreams: trackDaily,
+              totalStreams: Math.max(
+                trackDaily,
+                Math.round(tr.spotifyStreams || trackDaily),
+              ),
+              genre: tr.genre || rel.genre || 'Pop',
+              region,
+              isStoryArtist: true,
+              isMcTrack: true,
+              releaseId: rel.id,
+              trackId: tr.id,
+              parentReleaseTitle: rel.title,
+              releaseType: rel.releaseType,
+              ...(tr.featuredArtist || rel.featuringArtist
+                ? { featuringArtist: tr.featuredArtist || rel.featuringArtist }
+                : {}),
+              ...(rel.coverThumbData || rel.coverAvatarData
+                ? { coverThumbData: rel.coverThumbData || rel.coverAvatarData }
+                : {}),
+              storyNote: `Track #${tr.trackNumber} trích từ ${projLabel} "${rel.title}"`,
+            });
+          }
+        }
+        continue;
+      }
+
       const daily =
         typeof rel.spotifyDailyStreams === 'number' && rel.spotifyDailyStreams > 0
           ? Math.round(rel.spotifyDailyStreams)
@@ -1209,16 +1519,24 @@ export function buildRegionSpotifyCharts(
           rank: targetCount,
           prevRank: targetCount + 4,
           peakRank: targetCount,
-          daysOnChart: Math.max(1, Math.round((Date.now() - rel.createdAt) / 86_400_000) + 1),
+          daysOnChart: daysSinceRelease,
           title: rel.title,
           artist: rel.artistName,
           dailyStreams: daily,
-          totalStreams: Math.max(daily, Math.round(rel.spotifyStreams || rel.viewsCount || daily)),
+          totalStreams: Math.max(
+            daily,
+            Math.round(rel.spotifyStreams || rel.viewsCount || daily),
+          ),
           genre: rel.genre || 'Pop',
           region,
           isStoryArtist: true,
           isMcTrack: true,
           releaseId: rel.id,
+          releaseType: rel.releaseType,
+          ...(rel.featuringArtist ? { featuringArtist: rel.featuringArtist } : {}),
+          ...(rel.coverThumbData || rel.coverAvatarData
+            ? { coverThumbData: rel.coverThumbData || rel.coverAvatarData }
+            : {}),
           storyNote: 'Đủ mốc stream thực tế để góp mặt trên BXH Spotify',
         });
       }
@@ -1264,6 +1582,153 @@ export function buildRegionSpotifyCharts(
             ? 0.22
             : 0.42;
 
+  const buildAlbumsBoard = (): ShowbizSpotifyChartEntry[] => {
+    const targetCount = 100;
+    const albumCutoffDaily = Math.max(
+      120_000,
+      Math.round(meta.spotifyRegional100CutoffDaily * 0.9),
+    );
+    const rawAlbums: RawAlbumSeed[] = [];
+    const seen = new Set<string>();
+
+    const pushAlbum = (seed: RawAlbumSeed, scale = 1) => {
+      const key = `${seed.title.toLowerCase()}__${seed.artist.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      rawAlbums.push({
+        ...seed,
+        dailyStreams: Math.max(albumCutoffDaily, Math.round(seed.dailyStreams * scale)),
+      });
+    };
+
+    const localAlbumBoost =
+      region === 'vpop_vietnam'
+        ? 1.4
+        : region === 'kpop_korea'
+          ? 1.25
+          : 1.0;
+    for (const s of REGIONAL_EXTRA_ALBUM_SEEDS[region] || []) {
+      pushAlbum(s, localAlbumBoost);
+    }
+    const globalScaleForAlbums =
+      region === 'vpop_vietnam'
+        ? 0.22
+        : region === 'kpop_korea'
+          ? 0.48
+          : region === 'jpop_japan'
+            ? 0.55
+            : 1.0;
+    for (const s of GLOBAL_ALBUM_SEEDS) {
+      pushAlbum(s, globalScaleForAlbums);
+    }
+
+    const basePool = [...rawAlbums];
+    let idx = 0;
+    while (rawAlbums.length < targetCount && basePool.length > 0 && idx < 1500) {
+      const base = basePool[idx % basePool.length];
+      const cycle = Math.floor(idx / basePool.length) + 1;
+      const edition =
+        cycle === 1
+          ? ' (Deluxe Edition)'
+          : cycle === 2
+            ? ' (Collector\'s Tape)'
+            : cycle === 3
+              ? ' (Live Album)'
+              : ` (Vol. ${cycle})`;
+      const title = `${base.title}${edition}`;
+      const key = `${title.toLowerCase()}__${base.artist.toLowerCase()}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        const remaining = targetCount - rawAlbums.length;
+        const daily = Math.round(albumCutoffDaily + remaining * (albumCutoffDaily * 0.045));
+        rawAlbums.push({
+          ...base,
+          title,
+          trackCount: Math.max(4, base.trackCount + (cycle === 1 ? 3 : 0)),
+          dailyStreams: daily,
+          totalStreams: Math.round(daily * (55 + (idx % 95))),
+        });
+      }
+      idx += 1;
+    }
+
+    const qualifyingMcAlbums: ShowbizSpotifyChartEntry[] = [];
+    for (const rel of releases) {
+      if (!isMultiTrackProjectRelease(rel)) continue;
+      const tracks = ensureReleasePerTrackStats(rel);
+      const summedDaily =
+        tracks.length > 0
+          ? tracks.reduce((s, tr) => s + (tr.spotifyDailyStreams || 0), 0)
+          : Math.round(rel.spotifyDailyStreams || (rel.spotifyStreams || rel.viewsCount || 0) * 0.14);
+      const summedTotal =
+        tracks.length > 0
+          ? tracks.reduce((s, tr) => s + (tr.spotifyStreams || 0), 0)
+          : Math.round(rel.spotifyStreams || rel.viewsCount || summedDaily);
+      const daily = Math.max(Math.round(rel.spotifyDailyStreams || 0), Math.round(summedDaily));
+      const total = Math.max(Math.round(rel.spotifyStreams || 0), Math.round(summedTotal), daily);
+      const hasStoryAlbumRank =
+        typeof rel.albumChartCurrentRank === 'number' && rel.albumChartCurrentRank >= 1;
+      if (daily >= albumCutoffDaily || hasStoryAlbumRank) {
+        const trackCount = Math.max(tracks.length, 1);
+        const projLabel = getMusicReleaseProjectLabel(rel.releaseType);
+        qualifyingMcAlbums.push({
+          id: `sp_albums_100_mc_${rel.id}`,
+          board: 'albums_100',
+          rank: rel.spotifyAlbumRank || rel.albumChartCurrentRank || targetCount,
+          prevRank: (rel.spotifyAlbumRank || targetCount) + 2,
+          peakRank: rel.spotifyAlbumPeakRank || rel.albumChartPeakRank || targetCount,
+          daysOnChart: Math.max(1, Math.round((Date.now() - rel.createdAt) / 86_400_000) + 1),
+          title: rel.title,
+          artist: rel.artistName,
+          dailyStreams: hasStoryAlbumRank ? Math.max(daily, albumCutoffDaily) : daily,
+          totalStreams: total,
+          genre: rel.genre || 'Pop',
+          region,
+          isStoryArtist: true,
+          isMcTrack: true,
+          releaseId: rel.id,
+          trackCount,
+          releaseType: rel.releaseType,
+          ...(rel.featuringArtist ? { featuringArtist: rel.featuringArtist } : {}),
+          ...(rel.coverThumbData || rel.coverAvatarData
+            ? { coverThumbData: rel.coverThumbData || rel.coverAvatarData }
+            : {}),
+          storyNote: `${projLabel} (${trackCount} bài) · Các track được tách stream độc lập trên BXH Ca khúc`,
+        });
+      }
+    }
+
+    const entries: ShowbizSpotifyChartEntry[] = rawAlbums.slice(0, targetCount).map((item, i) => {
+      const h = stableSeedHash(`albums_100_${region}_${item.title}_${i}`);
+      const deltaShift = (h % 5) - 2;
+      return {
+        id: `sp_albums_100_${region}_${i + 1}`,
+        board: 'albums_100',
+        rank: i + 1,
+        prevRank: Math.max(1, Math.min(targetCount, i + 1 + deltaShift)),
+        peakRank: Math.max(1, i + 1 - (h % 3)),
+        daysOnChart: 5 + (h % 180),
+        title: item.title,
+        artist: item.artist,
+        dailyStreams: item.dailyStreams,
+        totalStreams: item.totalStreams,
+        genre: item.genre,
+        region,
+        trackCount: item.trackCount,
+        releaseType: item.releaseType,
+      };
+    });
+
+    const combined = [...entries, ...qualifyingMcAlbums];
+    combined.sort((a, b) => b.dailyStreams - a.dailyStreams);
+
+    return combined.slice(0, targetCount).map((item, i) => ({
+      ...item,
+      rank: i + 1,
+      peakRank: Math.min(item.peakRank || i + 1, i + 1),
+    }));
+  };
+
   return {
     global_100: buildBoard(
       'global_100',
@@ -1290,6 +1755,7 @@ export function buildRegionSpotifyCharts(
       0.34,
       region === 'kpop_korea' ? 'pop' : 'hip-hop',
     ),
+    albums_100: buildAlbumsBoard(),
   };
 }
 
@@ -1307,7 +1773,93 @@ export function buildRegionMusicChartTop100(
     return cached.map((entry) => ({ ...entry }));
   }
 
-  const isBillboard = board === 'billboard';
+  if (board === 'albums') {
+    const albumPool: RawAlbumSeed[] = [];
+    const seenAlbum = new Set<string>();
+    const pushSeed = (s: RawAlbumSeed, scale = 1) => {
+      const key = `${s.title.toLowerCase()}__${s.artist.toLowerCase()}`;
+      if (seenAlbum.has(key)) return;
+      seenAlbum.add(key);
+      albumPool.push({
+        ...s,
+        dailyStreams: Math.max(150_000, Math.round(s.dailyStreams * scale)),
+      });
+    };
+
+    const localScale =
+      region === 'vpop_vietnam' ? 1.5 : region === 'kpop_korea' ? 1.3 : 1.0;
+    for (const s of REGIONAL_EXTRA_ALBUM_SEEDS[region] || []) {
+      pushSeed(s, localScale);
+    }
+    const globalScale =
+      region === 'vpop_vietnam'
+        ? 0.28
+        : region === 'kpop_korea'
+          ? 0.55
+          : 1.0;
+    for (const s of GLOBAL_ALBUM_SEEDS) {
+      pushSeed(s, globalScale);
+    }
+
+    const baseSeeds = [...albumPool];
+    let idx = 0;
+    while (albumPool.length < 100 && baseSeeds.length > 0 && idx < 1500) {
+      const base = baseSeeds[idx % baseSeeds.length];
+      const cycle = Math.floor(idx / baseSeeds.length) + 1;
+      const edition =
+        cycle === 1
+          ? ' (Deluxe Edition)'
+          : cycle === 2
+            ? ' (Tape Edition)'
+            : cycle === 3
+              ? ' (Anniversary Ver.)'
+              : ` (Vol. ${cycle})`;
+      const title = `${base.title}${edition}`;
+      const key = `${title.toLowerCase()}__${base.artist.toLowerCase()}`;
+      if (!seenAlbum.has(key)) {
+        seenAlbum.add(key);
+        const remaining = 100 - albumPool.length;
+        const daily = Math.round(280_000 + remaining * 18_500);
+        albumPool.push({
+          ...base,
+          title,
+          trackCount: Math.max(4, base.trackCount + (cycle === 1 ? 3 : 0)),
+          dailyStreams: daily,
+          totalStreams: Math.round(daily * (60 + (idx % 100))),
+        });
+      }
+      idx += 1;
+    }
+
+    albumPool.sort((a, b) => b.dailyStreams - a.dailyStreams);
+    const builtAlbums: ShowbizMusicChartEntry[] = albumPool.slice(0, 100).map((item, i) => {
+      const rank = i + 1;
+      const h = stableSeedHash(`albums_${region}_${item.title}_${rank}`);
+      const prevRank = Math.max(1, Math.min(100, rank + ((h % 5) - 2)));
+      const weeklyUnits = Math.max(8_000, Math.round((item.dailyStreams * 7) / 1_250));
+      return {
+        id: `albums_${region}_${rank}`,
+        board: 'albums',
+        rank,
+        prevRank,
+        peakRank: Math.max(1, rank - (h % 4)),
+        weeksOnChart: 1 + (h % 48),
+        title: item.title,
+        artist: item.artist,
+        isStoryArtist: false,
+        streamsLabel: `${formatCompactCountDot(weeklyUnits)} units · ${item.trackCount} bài`,
+        trendScore: Math.max(35, Math.round(99 - i * 0.62)),
+        trackCount: item.trackCount,
+        releaseType: item.releaseType,
+      };
+    });
+    MUSIC_CHART_TOP100_CACHE.set(cacheKey, builtAlbums);
+    return builtAlbums.map((entry) => ({ ...entry }));
+  }
+
+  const isBillboardWeekly = board === 'billboard';
+  const isBillboardDaily = board === 'billboard_daily';
+  const isBillboard = isBillboardWeekly || isBillboardDaily;
   const isMelonKorea = !isBillboard && region === 'kpop_korea';
   const isStrongLocalBoard =
     !isBillboard && (region === 'kpop_korea' || region === 'vpop_vietnam' || region === 'jpop_japan');
@@ -1397,12 +1949,33 @@ export function buildRegionMusicChartTop100(
     const rank = i + 1;
     const h = stableSeedHash(`${board}_${region}_${item.title}_${rank}`);
     const prevRank = Math.max(1, Math.min(100, rank + ((h % 5) - 2)));
-    const weeklyStreams = Math.round(item.dailyStreams * 7);
-    const streamsLabel = isBillboard
-      ? `${formatCompactCountDot(weeklyStreams)} streams`
-      : region === 'kpop_korea'
-        ? `${formatCompactCountDot(Math.round(item.dailyStreams * 0.165))} ULs`
-        : `${formatCompactCountDot(item.dailyStreams)}/ngày`;
+    const dailyStreams = Math.max(85_000, Math.round(item.dailyStreams));
+    const weeklyStreams = Math.round(dailyStreams * 7);
+
+    // Tạo mức stream chu kỳ trước sát thực tế (tăng/giảm -7.5% .. +8.5%) cho Billboard Ngày
+    const rawPctBias = (((h % 161) - 75) / 1000); // -0.075 .. +0.085
+    const prevDailyStreams = Math.max(
+      70_000,
+      Math.round(dailyStreams / (1 + rawPctBias)),
+    );
+    const streamDelta = dailyStreams - prevDailyStreams;
+    const streamDeltaPct =
+      prevDailyStreams > 0
+        ? Number(((streamDelta / prevDailyStreams) * 100).toFixed(1))
+        : 0;
+    const h2 = stableSeedHash(`hist_${item.title}_${rank}`);
+    const p1 = Math.max(60_000, Math.round(prevDailyStreams * (0.94 + ((h2 % 13) / 100))));
+    const p2 = Math.max(60_000, Math.round(prevDailyStreams * (0.96 + (((h2 >> 3) % 9) / 100))));
+    const streamHistory = [p1, p2, prevDailyStreams, dailyStreams];
+    const daysOnChart = 2 + (h % 140);
+
+    const streamsLabel = isBillboardDaily
+      ? `${formatCompactCountDot(dailyStreams)}/ngày`
+      : isBillboardWeekly
+        ? `${formatCompactCountDot(weeklyStreams)} streams`
+        : region === 'kpop_korea'
+          ? `${formatCompactCountDot(Math.round(dailyStreams * 0.165))} ULs`
+          : `${formatCompactCountDot(dailyStreams)}/ngày`;
     return {
       id: `${board}_${region}_${rank}`,
       board,
@@ -1410,15 +1983,28 @@ export function buildRegionMusicChartTop100(
       prevRank,
       peakRank: Math.max(1, rank - (h % 4)),
       weeksOnChart: 1 + (h % 36),
+      daysOnChart,
       title: item.title,
       artist: item.artist,
       isStoryArtist: false,
       streamsLabel,
+      dailyStreams,
+      ...(isBillboardDaily
+        ? {
+            prevDailyStreams,
+            streamDelta,
+            streamDeltaPct,
+            streamHistory,
+          }
+        : {}),
       trendScore: Math.max(35, Math.round(99 - i * 0.62)),
     };
   });
   MUSIC_CHART_TOP100_CACHE.set(cacheKey, built);
-  return built.map((entry) => ({ ...entry }));
+  return built.map((entry) => ({
+    ...entry,
+    ...(entry.streamHistory ? { streamHistory: [...entry.streamHistory] } : {}),
+  }));
 }
 
 // ============================================================================

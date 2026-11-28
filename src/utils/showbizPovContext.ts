@@ -11,9 +11,12 @@ import { normalizeCharacterKey } from './characterUtils';
 import { formatCompactCountDot } from './currencyFormat';
 import {
   buildRegionYoutubeTop100Seeds,
+  ensureReleasePerTrackStats,
   evaluateSubMilestoneStatus,
+  getMusicReleaseProjectLabel,
   getShowbizRegionMeta,
   isForeignCreatorForRegion,
+  isMultiTrackProjectRelease,
   resolveShowbizRegion,
 } from './showbizRegionEngine';
 import { resolveShowbizContactFamiliarityAndProximity } from './showbizPhone';
@@ -409,14 +412,23 @@ function formatFullLyricsForPov(lyrics: string, maxChars = 2400): string {
 }
 
 function formatReleaseCompactLine(rel: ShowbizMusicRelease, includeFullLyrics = false): string {
+  const isMultiTrack = isMultiTrackProjectRelease(rel);
+  const projectLabel = getMusicReleaseProjectLabel(rel.releaseType);
   const statsParts: string[] = [];
   if (rel.viewsCount > 0) {
     statsParts.push(`${formatCompactCountDot(rel.viewsCount)} view YT`);
   }
   if ((rel.spotifyStreams || 0) > 0) {
-    statsParts.push(`${formatCompactCountDot(rel.spotifyStreams || 0)} stream Spotify`);
+    statsParts.push(`${formatCompactCountDot(rel.spotifyStreams || 0)} tổng stream Spotify`);
   }
-  if (rel.billboardCurrentRank) {
+  if (isMultiTrack) {
+    if (rel.albumChartCurrentRank) {
+      statsParts.push(`BXH Album/Mixtape #${rel.albumChartCurrentRank}`);
+    }
+    if (rel.spotifyAlbumRank) {
+      statsParts.push(`Spotify Albums #${rel.spotifyAlbumRank}`);
+    }
+  } else if (rel.billboardCurrentRank) {
     statsParts.push(`Billboard #${rel.billboardCurrentRank}`);
   }
   if (rel.audioQualityScore) {
@@ -425,17 +437,42 @@ function formatReleaseCompactLine(rel: ShowbizMusicRelease, includeFullLyrics = 
   const featTag = rel.featuringArtist
     ? ` ft. ${rel.featuringArtist}${rel.featuringRole ? ` (${compactClip(rel.featuringRole, 40)})` : ''}`
     : '';
-  const epTracks = Array.isArray(rel.tracks) ? rel.tracks : [];
-  const epTag = epTracks.length > 0 ? ` · EP ${epTracks.length} bài` : '';
-  const epTrackPreview =
+  const epTracks =
+    Array.isArray(rel.tracks) && rel.tracks.length > 0
+      ? ensureReleasePerTrackStats(rel)
+      : [];
+  const epTag =
+    epTracks.length > 0 ? ` · ${projectLabel} ${epTracks.length} bài (tách riêng từng bài trên BXH nhạc)` : '';
+  const perTrackDetailLines =
     epTracks.length > 0
-      ? epTracks
-          .slice(0, 6)
+      ? '\n' +
+        epTracks
+          .slice(0, 12)
           .map((t) => {
             const trFeat = t.featuredArtist ? ` ft. ${t.featuredArtist}` : '';
-            return `#${t.trackNumber} ${compactClip(t.title, 32)}${trFeat}`;
+            const trStats: string[] = [];
+            if ((t.spotifyStreams || 0) > 0) {
+              trStats.push(
+                `${formatCompactCountDot(t.spotifyStreams || 0)} stream${t.spotifyDailyStreams ? ` (${formatCompactCountDot(t.spotifyDailyStreams)}/ngày)` : ''}`,
+              );
+            }
+            if ((t.viewsCount || 0) > 0) {
+              trStats.push(`${formatCompactCountDot(t.viewsCount || 0)} view`);
+            }
+            if (t.billboardCurrentRank) {
+              trStats.push(`Billboard #${t.billboardCurrentRank}`);
+            }
+            if (t.spotifyGlobalRank) {
+              trStats.push(`Spotify Global #${t.spotifyGlobalRank}`);
+            } else if (t.spotifyRegionalRank) {
+              trStats.push(`Spotify Khu vực #${t.spotifyRegionalRank}`);
+            }
+            if (t.melonCurrentRank) {
+              trStats.push(`BXH Khu vực #${t.melonCurrentRank}`);
+            }
+            return `  • Track #${t.trackNumber} "${compactClip(t.title, 48)}"${trFeat}${trStats.length ? ` — ${trStats.join(' · ')}` : ''}`;
           })
-          .join(', ')
+          .join('\n')
       : '';
 
   const coverMetaSummary = formatVisualImageMetaSummary(
@@ -448,15 +485,15 @@ function formatReleaseCompactLine(rel: ShowbizMusicRelease, includeFullLyrics = 
       ? `\n  • Ảnh bìa thật: Đã đính kèm ảnh bìa chính thức cho "${rel.title}" (không tự bịa chi tiết trái concept).`
       : '';
   const fullLyricsBlock =
-    includeFullLyrics && !epTrackPreview && rel.lyrics?.trim()
+    includeFullLyrics && epTracks.length === 0 && rel.lyrics?.trim()
       ? `\n  • FULL LYRICS CHÍNH THỨC (nghe trọn bài, không cắt 4 bar):\n${formatFullLyricsForPov(rel.lyrics, 2600)}`
       : '';
 
   const conceptCompact = compactClip(rel.description, 120);
   const distTag = rel.distributorName ? ` · ${rel.distributorName}` : '';
   const wavTag = rel.sourceWavFileName ? ` · file ${rel.sourceWavFileName}` : '';
-  const baseLine = `- "${rel.title}"${featTag} — ${rel.artistName} (${rel.genre}${epTag}${distTag}${wavTag}${statsParts.length ? ` · ${statsParts.join(', ')}` : ''})${conceptCompact ? ` | Concept: ${conceptCompact}` : ''}${epTrackPreview ? ` | Tracklist: ${epTrackPreview}` : ''}`;
-  return `${baseLine}${coverLine}${fullLyricsBlock}`;
+  const baseLine = `- "${rel.title}"${featTag} — ${rel.artistName} (${rel.genre}${epTag}${distTag}${wavTag}${statsParts.length ? ` · ${statsParts.join(', ')}` : ''})${conceptCompact ? ` | Concept: ${conceptCompact}` : ''}`;
+  return `${baseLine}${perTrackDetailLines}${coverLine}${fullLyricsBlock}`;
 }
 
 function collectMainNpcInteractionMemory(
@@ -1221,13 +1258,54 @@ export function buildShowbizPovContextBlock(
     .slice(0, 3)
     .map((s) => `#${s.rank} "${s.title}" - ${s.artist}`)
     .join(', ');
+  const albumChartBoard = phone.economy?.albums || [];
+  const mainAlbumEntries = albumChartBoard
+    .filter((a) => a.isStoryArtist || mc.keySet.has(normalizeCharacterKey(a.artist)))
+    .slice(0, 2);
+  const topAlbumStr = (
+    mainAlbumEntries.length > 0 ? mainAlbumEntries : albumChartBoard.slice(0, 2)
+  )
+    .map(
+      (a) =>
+        `#${a.rank} "${a.title}" (${getMusicReleaseProjectLabel(a.releaseType)}${a.trackCount ? ` ${a.trackCount} bài` : ''}) - ${a.artist}`,
+    )
+    .join(', ');
+  const mainSpotifyAlbum = (phone.spotifyCharts?.albums_100 || []).find(
+    (a) => a.isMcTrack,
+  );
+  const albumNote =
+    topAlbumStr || mainSpotifyAlbum
+      ? ` | BXH Album/Mixtape riêng (${topAlbumStr || ''}${mainSpotifyAlbum ? `${topAlbumStr ? '; ' : ''}Spotify Albums #${mainSpotifyAlbum.rank} "${mainSpotifyAlbum.title}"` : ''})`
+      : '';
+  const dailyBbBoard = phone.economy?.billboardDaily || [];
+  const mainDailyBb = dailyBbBoard
+    .filter((e) => e.isStoryArtist || mc.keySet.has(normalizeCharacterKey(e.artist)))
+    .slice(0, 2);
+  const dailyBbItems = (
+    mainDailyBb.length > 0 ? mainDailyBb : dailyBbBoard.slice(0, 2)
+  ).map((e) => {
+    const pct =
+      typeof e.streamDeltaPct === 'number'
+        ? `${e.streamDeltaPct >= 0 ? '+' : ''}${e.streamDeltaPct.toFixed(1)}%`
+        : '';
+    const absDelta =
+      typeof e.streamDelta === 'number' && e.streamDelta !== 0
+        ? `${e.streamDelta > 0 ? '+' : '-'}${formatCompactCountDot(Math.abs(e.streamDelta))}`
+        : '';
+    const moveStr = pct ? ` [${absDelta ? `${absDelta} / ` : ''}${pct}]` : '';
+    return `#${e.rank} "${e.title}" - ${e.artist} (${e.streamsLabel}${moveStr})`;
+  });
+  const dailyBbNote =
+    dailyBbItems.length > 0
+      ? ` | Billboard Ngày${phone.economy?.lastDailyBillboardCycleLabel ? ` (${phone.economy.lastDailyBillboardCycleLabel})` : ''}: ${dailyBbItems.join(', ')}`
+      : '';
   const mainIgRankEntry = (phone.instagramTop100 || []).find((e) => e.isMain);
   const igRankNote = mainIgRankEntry
     ? ` | Top 100 Instagram Followers (${mc.displayName} hạng #${mainIgRankEntry.rank}/100 · ${formatCompactCountDot(mainIgRankEntry.followers)} follow)`
     : '';
-  if (topYtStr || topSpStr || igRankNote) {
+  if (topYtStr || topSpStr || dailyBbNote || albumNote || igRankNote) {
     sections.push(
-      `Diễn biến BXH khu vực: YouTube (${topYtStr || 'Top 100'})${topSpStr ? ` | Spotify Global (${topSpStr})` : ''}${igRankNote}.`,
+      `Diễn biến BXH khu vực (lưu ý: Mixtape/Album/EP xếp ở BXH Album/Mixtape riêng, còn từng bài lẻ bên trong xếp riêng trên BXH bài hát): YouTube (${topYtStr || 'Top 100'})${topSpStr ? ` | Spotify Global (${topSpStr})` : ''}${dailyBbNote}${albumNote}${igRankNote}.`,
     );
   }
 

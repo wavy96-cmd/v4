@@ -7,6 +7,7 @@ import React, {
   useState,
 } from 'react';
 import {
+  Activity,
   ArrowDownRight,
   ArrowUpRight,
   BadgeCheck,
@@ -61,6 +62,7 @@ import {
   foundMainShowbizCompany,
   makeCompanyTicker,
   refreshShowbizChartsAndMarket,
+  syncBillboardDailyByStoryCycle,
 } from '../utils/showbizEconomy';
 import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { normalizeCharacterKey } from '../utils/characterUtils';
@@ -79,7 +81,10 @@ import { useHorizontalDragScroll } from '../utils/useHorizontalDragScroll';
 import { useScrollActiveTabIntoView } from '../utils/useScrollActiveTabIntoView';
 import {
   buildRegionMusicChartTop100,
+  ensureReleasePerTrackStats,
+  getMusicReleaseProjectLabel,
   getShowbizRegionMeta,
+  isMultiTrackProjectRelease,
   resolveShowbizRegion,
 } from '../utils/showbizRegionEngine';
 import {
@@ -88,10 +93,19 @@ import {
   getCelebrityRelationshipStatusMeta,
   syncShowbizEcosystemFull,
 } from '../utils/showbizSyncEngine';
+import { getStoryClockStamp } from '../utils/storyClock';
 import { CurrencyInput } from './CurrencyInput';
 import { VirtualList } from './VirtualList';
 
-export type MarketSubTab = 'billboard' | 'melon' | 'instagram' | 'stock' | 'crypto';
+export type MarketSubTab =
+  | 'billboard'
+  | 'billboard_daily'
+  | 'melon'
+  | 'albums'
+  | 'instagram'
+  | 'stock'
+  | 'crypto';
+type DailyMoveFilter = 'all' | 'up' | 'down';
 type ChartLimitMode = 10 | 25 | 100;
 type IgLimitMode = 25 | 50 | 100;
 type IgCategoryFilter =
@@ -204,6 +218,38 @@ const ChartTrackCover: React.FC<{
 });
 ChartTrackCover.displayName = 'ChartTrackCover';
 
+function carryChartCovers(
+  prevList: ShowbizMusicChartEntry[],
+  nextList: ShowbizMusicChartEntry[],
+): ShowbizMusicChartEntry[] {
+  const bySig = new Map<string, string>();
+  for (const item of prevList) {
+    if (isValidItunesCoverUrl(item.coverUrl)) {
+      bySig.set(
+        `${normalizeCharacterKey(item.title)}::${normalizeCharacterKey(item.artist)}`,
+        item.coverUrl.trim(),
+      );
+    }
+  }
+  return nextList.map((item) => {
+    if (isValidItunesCoverUrl(item.coverUrl)) return item;
+    const sig = `${normalizeCharacterKey(item.title)}::${normalizeCharacterKey(item.artist)}`;
+    const kept = bySig.get(sig);
+    if (kept) return { ...item, coverUrl: kept };
+    if (item.coverUrl) {
+      const { coverUrl: _drop, ...rest } = item;
+      return rest;
+    }
+    return item;
+  });
+}
+
+function formatSignedStreamDelta(delta: number): string {
+  if (delta === 0) return '0';
+  const sign = delta > 0 ? '+' : '-';
+  return `${sign}${formatCompactCountDot(Math.abs(delta))}`;
+}
+
 const MusicChartRow: React.FC<{
   entry: ShowbizMusicChartEntry;
   coverSrc?: string;
@@ -214,6 +260,22 @@ const MusicChartRow: React.FC<{
   const delta = entry.prevRank - entry.rank;
   const isUp = delta > 0;
   const isDown = delta < 0;
+  const isDailyBoard = entry.board === 'billboard_daily';
+  const streamDelta =
+    typeof entry.streamDelta === 'number'
+      ? entry.streamDelta
+      : typeof entry.dailyStreams === 'number' &&
+          typeof entry.prevDailyStreams === 'number'
+        ? entry.dailyStreams - entry.prevDailyStreams
+        : 0;
+  const streamDeltaPct =
+    typeof entry.streamDeltaPct === 'number'
+      ? entry.streamDeltaPct
+      : typeof entry.prevDailyStreams === 'number' && entry.prevDailyStreams > 0
+        ? Number(((streamDelta / entry.prevDailyStreams) * 100).toFixed(1))
+        : 0;
+  const isStreamUp = streamDelta > 0;
+  const isStreamDown = streamDelta < 0;
   const relMeta =
     relRecord && relRecord.status !== 'single_private'
       ? getCelebrityRelationshipStatusMeta(relRecord.status)
@@ -256,6 +318,14 @@ const MusicChartRow: React.FC<{
           <span className="truncate text-[12.5px] font-bold text-slate-50">
             {entry.title}
           </span>
+          {entry.board === 'albums' && (
+            <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-200 ring-1 ring-inset ring-amber-400/30">
+              {getMusicReleaseProjectLabel(entry.releaseType)}
+              {entry.trackCount && entry.trackCount > 0
+                ? ` · ${entry.trackCount} bài`
+                : ''}
+            </span>
+          )}
           {entry.featuringArtist && (
             <span className="shrink-0 rounded bg-fuchsia-500/20 px-1 py-0.5 text-[9.5px] font-bold text-fuchsia-200">
               ft. {entry.featuringArtist}
@@ -267,7 +337,7 @@ const MusicChartRow: React.FC<{
             </span>
           )}
         </div>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-slate-400">
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] text-slate-400">
           <span className="truncate font-medium text-slate-200">
             {entry.artist}
           </span>
@@ -280,18 +350,65 @@ const MusicChartRow: React.FC<{
             </span>
           )}
           <span>·</span>
-          <span className="tabular-nums">{entry.streamsLabel}</span>
+          <span className="font-semibold text-slate-100 tabular-nums">
+            {entry.streamsLabel}
+          </span>
+          {isDailyBoard && (
+            <span
+              title={
+                typeof entry.prevDailyStreams === 'number'
+                  ? `Chu kỳ trước: ${formatCompactCountDot(entry.prevDailyStreams)}/ngày → Chu kỳ này: ${formatCompactCountDot(entry.dailyStreams || 0)}/ngày`
+                  : 'Biến động stream chu kỳ này'
+              }
+              className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[9.5px] font-bold leading-none tabular-nums ring-1 ring-inset ${
+                isStreamUp
+                  ? 'bg-emerald-500/18 text-emerald-300 ring-emerald-400/35'
+                  : isStreamDown
+                    ? 'bg-rose-500/18 text-rose-300 ring-rose-400/35'
+                    : 'bg-white/[0.06] text-slate-300 ring-white/[0.1]'
+              }`}
+            >
+              <span>
+                {isStreamUp ? '▲' : isStreamDown ? '▼' : '•'}{' '}
+                {formatSignedStreamDelta(streamDelta)}
+              </span>
+              <span className="opacity-85">
+                ({formatSignedPct(streamDeltaPct)})
+              </span>
+            </span>
+          )}
           <span>·</span>
           <span className="tabular-nums">Đỉnh #{entry.peakRank}</span>
           <span>·</span>
-          <span className="tabular-nums">{entry.weeksOnChart} tuần</span>
+          <span className="tabular-nums">
+            {isDailyBoard
+              ? `${entry.daysOnChart || entry.weeksOnChart} ngày`
+              : `${entry.weeksOnChart} tuần`}
+          </span>
         </div>
+        {entry.parentReleaseTitle && entry.board !== 'albums' && (
+          <p className="mt-0.5 truncate text-[10px] text-indigo-300/90">
+            Từ {getMusicReleaseProjectLabel(entry.releaseType)} “{entry.parentReleaseTitle}” (xếp hạng bài riêng)
+          </p>
+        )}
         {entry.storyNote && (
           <p className="mt-0.5 truncate text-[10px] text-sky-300/90">
             {entry.storyNote}
           </p>
         )}
       </div>
+
+      {isDailyBoard && entry.streamHistory && entry.streamHistory.length >= 2 && (
+        <div
+          className="hidden shrink-0 items-center sm:flex"
+          title="Xu hướng stream qua các chu kỳ cập nhật gần nhất"
+        >
+          <MiniSparkline
+            points={entry.streamHistory}
+            positive={!isStreamDown}
+          />
+        </div>
+      )}
 
       <div className="flex shrink-0 items-center gap-1">
         {onShare && (
@@ -552,6 +669,8 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
   const [chartLimit, setChartLimit] = useState<ChartLimitMode>(10);
   const [chartQuery, setChartQuery] = useState('');
   const deferredChartQuery = useDeferredValue(chartQuery);
+  const [dailyMoveFilter, setDailyMoveFilter] =
+    useState<DailyMoveFilter>('all');
   const [igLimit, setIgLimit] = useState<IgLimitMode>(25);
   const [igQuery, setIgQuery] = useState('');
   const deferredIgQuery = useDeferredValue(igQuery);
@@ -655,6 +774,55 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
       daily: number;
     }> = [];
     for (const rel of phone.musicReleases || []) {
+      const weeks = Math.max(
+        1,
+        Math.ceil((Date.now() - rel.createdAt) / (7 * 86_400_000)),
+      );
+      if (isMultiTrackProjectRelease(rel)) {
+        // Không gom Mixtape/Album/EP thành 1 cục trên BXH bài hát — xét riêng từng track
+        const projectLabel = getMusicReleaseProjectLabel(rel.releaseType);
+        const tracks = ensureReleasePerTrackStats(rel);
+        for (const tr of tracks) {
+          const daily =
+            typeof tr.spotifyDailyStreams === 'number' &&
+            tr.spotifyDailyStreams > 0
+              ? Math.round(tr.spotifyDailyStreams)
+              : Math.round((tr.spotifyStreams || tr.viewsCount || 0) * 0.14);
+          if (daily >= cutoffDaily) {
+            const streamsLabel =
+              effectiveViewedRegion === 'kpop_korea'
+                ? `${formatCompactCountDot(Math.round(daily * 0.28))} ULs`
+                : `${formatCompactCountDot(daily)}/ngày`;
+            qualifyingMainEntries.push({
+              daily,
+              entry: {
+                id: `melon_alt_${effectiveViewedRegion}_mc_${rel.id}_${tr.id}`,
+                board: 'melon',
+                rank: 100,
+                prevRank: 100,
+                peakRank: 100,
+                weeksOnChart: weeks,
+                title: tr.title,
+                artist: rel.artistName,
+                ...(tr.featuredArtist ? { featuringArtist: tr.featuredArtist } : {}),
+                isStoryArtist: true,
+                releaseId: rel.id,
+                trackId: tr.id,
+                parentReleaseTitle: rel.title,
+                releaseType: rel.releaseType,
+                streamsLabel,
+                trendScore: Math.min(
+                  99,
+                  Math.max(40, Math.round(52 + daily / (cutoffDaily * 0.12))),
+                ),
+                storyNote: `Track #${tr.trackNumber} từ ${projectLabel} "${rel.title}" đủ ngưỡng stream trên ${viewedRegionMeta.regionalChartTitle}`,
+              },
+            });
+          }
+        }
+        continue;
+      }
+
       const daily =
         typeof rel.spotifyDailyStreams === 'number' &&
         rel.spotifyDailyStreams > 0
@@ -673,13 +841,13 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
             rank: 100,
             prevRank: 100,
             peakRank: 100,
-            weeksOnChart: Math.max(
-              1,
-              Math.ceil((Date.now() - rel.createdAt) / (7 * 86_400_000)),
-            ),
+            weeksOnChart: weeks,
             title: rel.title,
             artist: rel.artistName,
+            ...(rel.featuringArtist ? { featuringArtist: rel.featuringArtist } : {}),
             isStoryArtist: true,
+            releaseId: rel.id,
+            releaseType: rel.releaseType,
             streamsLabel,
             trendScore: Math.min(99, Math.max(40, Math.round(52 + daily / (cutoffDaily * 0.12)))),
             storyNote: `Đủ ngưỡng stream thực tế để góp mặt trên ${viewedRegionMeta.regionalChartTitle}`,
@@ -717,28 +885,207 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
     phone.musicReleases,
   ]);
 
+  const currentStoryClockStamp = useMemo(
+    () => getStoryClockStamp(state.memory?.storyClock),
+    [state.memory?.storyClock],
+  );
+  const currentDailyCycleKey = `${currentStoryClockStamp.dayKey}::t${(state.turns || []).length}`;
+  const lastAutoSyncedDailyCycleRef = useRef<string>('');
+
+  // Tự động đồng bộ Billboard Ngày ngay khi chu kỳ truyện (lượt truyện hoặc ngày trong truyện) tiến lên
+  useEffect(() => {
+    const isAnyMusicChartTab =
+      subTab === 'billboard' ||
+      subTab === 'billboard_daily' ||
+      subTab === 'melon' ||
+      subTab === 'albums';
+    if (!isAnyMusicChartTab) return;
+    const hasDailyData =
+      Array.isArray(economy.billboardDaily) &&
+      economy.billboardDaily.length >= 80 &&
+      economy.billboardDaily.some(
+        (e) => typeof e.dailyStreams === 'number' && e.dailyStreams > 0,
+      );
+    const needsSync =
+      !hasDailyData ||
+      economy.lastDailyBillboardCycleKey !== currentDailyCycleKey;
+    if (!needsSync) {
+      lastAutoSyncedDailyCycleRef.current = currentDailyCycleKey;
+      return;
+    }
+    if (lastAutoSyncedDailyCycleRef.current === currentDailyCycleKey) {
+      return;
+    }
+    lastAutoSyncedDailyCycleRef.current = currentDailyCycleKey;
+
+    if (onUpdatePhone) {
+      onUpdatePhone((prevPhone) => {
+        const prevEco = prevPhone.economy || economy;
+        const res = syncBillboardDailyByStoryCycle(state, prevPhone);
+        if (!res.updated) return prevPhone;
+        const ecoWithCovers: ShowbizEconomyState = {
+          ...res.economy,
+          billboard: carryChartCovers(
+            prevEco.billboard || [],
+            res.economy.billboard || [],
+          ),
+          billboardDaily: carryChartCovers(
+            prevEco.billboardDaily || [],
+            res.economy.billboardDaily || [],
+          ),
+          melon: carryChartCovers(prevEco.melon || [], res.economy.melon || []),
+          albums: carryChartCovers(
+            prevEco.albums || [],
+            res.economy.albums || [],
+          ),
+        };
+        return {
+          ...prevPhone,
+          economy: ecoWithCovers,
+        };
+      });
+    } else {
+      onUpdateEconomy((prevEco) => {
+        const res = syncBillboardDailyByStoryCycle(state, {
+          ...phone,
+          economy: prevEco,
+        });
+        if (!res.updated) return prevEco;
+        return {
+          ...res.economy,
+          billboard: carryChartCovers(
+            prevEco.billboard || [],
+            res.economy.billboard || [],
+          ),
+          billboardDaily: carryChartCovers(
+            prevEco.billboardDaily || [],
+            res.economy.billboardDaily || [],
+          ),
+          melon: carryChartCovers(prevEco.melon || [], res.economy.melon || []),
+          albums: carryChartCovers(
+            prevEco.albums || [],
+            res.economy.albums || [],
+          ),
+        };
+      });
+    }
+  }, [
+    currentDailyCycleKey,
+    economy,
+    onUpdateEconomy,
+    onUpdatePhone,
+    phone,
+    state,
+    subTab,
+  ]);
+
   const activeChartEntries: ShowbizMusicChartEntry[] = useMemo(() => {
     if (subTab === 'billboard') return economy.billboard;
+    if (subTab === 'billboard_daily') {
+      return economy.billboardDaily && economy.billboardDaily.length > 0
+        ? economy.billboardDaily
+        : buildRegionMusicChartTop100('billboard_daily', activeRegion);
+    }
     if (subTab === 'melon') {
       return alternateRegionalChart || economy.melon;
     }
+    if (subTab === 'albums') {
+      return economy.albums && economy.albums.length > 0
+        ? economy.albums
+        : buildRegionMusicChartTop100('albums', activeRegion);
+    }
     return [];
-  }, [subTab, economy.billboard, economy.melon, alternateRegionalChart]);
+  }, [
+    subTab,
+    economy.billboard,
+    economy.billboardDaily,
+    economy.melon,
+    economy.albums,
+    alternateRegionalChart,
+    activeRegion,
+  ]);
+
+  const dailyChartStats = useMemo(() => {
+    if (subTab !== 'billboard_daily') return null;
+    let risersCount = 0;
+    let fallersCount = 0;
+    let totalDailyStreams = 0;
+    let totalStreamDelta = 0;
+    let topGainer: ShowbizMusicChartEntry | null = null;
+    let topGainerPct = -Infinity;
+    for (const e of activeChartEntries) {
+      const daily = e.dailyStreams || 0;
+      const d =
+        typeof e.streamDelta === 'number'
+          ? e.streamDelta
+          : typeof e.dailyStreams === 'number' &&
+              typeof e.prevDailyStreams === 'number'
+            ? e.dailyStreams - e.prevDailyStreams
+            : 0;
+      const pct =
+        typeof e.streamDeltaPct === 'number'
+          ? e.streamDeltaPct
+          : e.prevDailyStreams && e.prevDailyStreams > 0
+            ? Number(((d / e.prevDailyStreams) * 100).toFixed(1))
+            : 0;
+      totalDailyStreams += daily;
+      totalStreamDelta += d;
+      if (d > 0) risersCount += 1;
+      else if (d < 0) fallersCount += 1;
+      if (pct > topGainerPct) {
+        topGainerPct = pct;
+        topGainer = e;
+      }
+    }
+    return {
+      totalCount: activeChartEntries.length,
+      risersCount,
+      fallersCount,
+      totalDailyStreams,
+      totalStreamDelta,
+      topGainer,
+      topGainerPct: Number.isFinite(topGainerPct) ? topGainerPct : 0,
+    };
+  }, [activeChartEntries, subTab]);
 
   const filteredChartEntries = useMemo(() => {
+    let base = activeChartEntries;
+    if (subTab === 'billboard_daily' && dailyMoveFilter !== 'all') {
+      base = base.filter((e) => {
+        const d =
+          typeof e.streamDelta === 'number'
+            ? e.streamDelta
+            : typeof e.dailyStreams === 'number' &&
+                typeof e.prevDailyStreams === 'number'
+              ? e.dailyStreams - e.prevDailyStreams
+              : 0;
+        return dailyMoveFilter === 'up' ? d > 0 : d < 0;
+      });
+    }
     const q = deferredChartQuery.trim().toLowerCase();
-    if (!q) return activeChartEntries;
-    return activeChartEntries.filter((e) =>
+    if (!q) return base;
+    return base.filter((e) =>
       `${e.title} ${e.artist} ${e.featuringArtist || ''} ${e.rank}`
         .toLowerCase()
         .includes(q),
     );
-  }, [activeChartEntries, deferredChartQuery]);
+  }, [activeChartEntries, dailyMoveFilter, deferredChartQuery, subTab]);
 
   const visibleChartEntries = useMemo(() => {
-    if (deferredChartQuery.trim()) return filteredChartEntries;
+    if (
+      deferredChartQuery.trim() ||
+      (subTab === 'billboard_daily' && dailyMoveFilter !== 'all')
+    ) {
+      return filteredChartEntries;
+    }
     return filteredChartEntries.slice(0, chartLimit);
-  }, [filteredChartEntries, chartLimit, deferredChartQuery]);
+  }, [
+    filteredChartEntries,
+    chartLimit,
+    dailyMoveFilter,
+    deferredChartQuery,
+    subTab,
+  ]);
 
   const mainChartEntry = useMemo(() => {
     const mcLower = mc.name.toLowerCase();
@@ -781,6 +1128,24 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
         (mcRealLower.length >= 2 && a.includes(mcRealLower))
       );
     };
+    const otherAlbum = (economy.albums || []).find((e) => isMcName(e.artist));
+    if (otherAlbum) {
+      return {
+        ranked: true,
+        label: `${mc.name}: #${otherAlbum.rank} BXH Album/Mixtape`,
+        detail: `"${otherAlbum.title}"`,
+      };
+    }
+    const otherDaily = (economy.billboardDaily || []).find((e) =>
+      isMcName(e.artist),
+    );
+    if (otherDaily) {
+      return {
+        ranked: true,
+        label: `${mc.name}: #${otherDaily.rank} Billboard Ngày`,
+        detail: `"${otherDaily.title}"`,
+      };
+    }
     const otherBb = (economy.billboard || []).find((e) => isMcName(e.artist));
     if (otherBb) {
       return {
@@ -813,6 +1178,16 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
         detail: mcTrending.title,
       };
     }
+    const rankedAlbumRel = (phone.musicReleases || []).find(
+      (r) => typeof r.albumChartCurrentRank === 'number' && r.albumChartCurrentRank >= 1,
+    );
+    if (rankedAlbumRel?.albumChartCurrentRank) {
+      return {
+        ranked: true,
+        label: `${mc.name}: #${rankedAlbumRel.albumChartCurrentRank} Album/Mixtape`,
+        detail: `"${rankedAlbumRel.title}"`,
+      };
+    }
     const rankedRel = (phone.musicReleases || []).find(
       (r) => typeof r.billboardCurrentRank === 'number' && r.billboardCurrentRank >= 1,
     );
@@ -831,6 +1206,8 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
     mainChartEntry,
     mc.name,
     mc.realName,
+    economy.albums,
+    economy.billboardDaily,
     economy.billboard,
     economy.melon,
     storyChartAchievements,
@@ -861,43 +1238,35 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
       return;
     }
     const scope =
-      subTab === 'billboard' || subTab === 'melon' ? 'charts' : 'market';
-
-    const carryCovers = (
-      prevList: ShowbizMusicChartEntry[],
-      nextList: ShowbizMusicChartEntry[],
-    ) => {
-      const bySig = new Map<string, string>();
-      for (const item of prevList) {
-        if (isValidItunesCoverUrl(item.coverUrl)) {
-          bySig.set(
-            `${normalizeCharacterKey(item.title)}::${normalizeCharacterKey(item.artist)}`,
-            item.coverUrl.trim(),
-          );
-        }
-      }
-      return nextList.map((item) => {
-        if (isValidItunesCoverUrl(item.coverUrl)) return item;
-        const sig = `${normalizeCharacterKey(item.title)}::${normalizeCharacterKey(item.artist)}`;
-        const kept = bySig.get(sig);
-        if (kept) return { ...item, coverUrl: kept };
-        if (item.coverUrl) {
-          const { coverUrl: _drop, ...rest } = item;
-          return rest;
-        }
-        return item;
-      });
-    };
+      subTab === 'billboard' ||
+      subTab === 'billboard_daily' ||
+      subTab === 'melon' ||
+      subTab === 'albums'
+        ? 'charts'
+        : 'market';
 
     let syncSummary = '';
+    let latestDailyCycleLabel = '';
     if (scope === 'charts' && onUpdatePhone) {
       onUpdatePhone((prevPhone) => {
         const prevEco = prevPhone.economy || economy;
         const refreshed = refreshShowbizChartsAndMarket(state, prevPhone, 'charts');
+        latestDailyCycleLabel = refreshed.lastDailyBillboardCycleLabel || '';
         const ecoWithCovers: ShowbizEconomyState = {
           ...refreshed,
-          billboard: carryCovers(prevEco.billboard || [], refreshed.billboard || []),
-          melon: carryCovers(prevEco.melon || [], refreshed.melon || []),
+          billboard: carryChartCovers(
+            prevEco.billboard || [],
+            refreshed.billboard || [],
+          ),
+          billboardDaily: carryChartCovers(
+            prevEco.billboardDaily || [],
+            refreshed.billboardDaily || [],
+          ),
+          melon: carryChartCovers(prevEco.melon || [], refreshed.melon || []),
+          albums: carryChartCovers(
+            prevEco.albums || [],
+            refreshed.albums || [],
+          ),
         };
         const synced = syncShowbizEcosystemFull(
           state,
@@ -910,11 +1279,20 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
     } else {
       onUpdateEconomy((prev) => {
         const refreshed = refreshShowbizChartsAndMarket(state, phone, scope);
+        latestDailyCycleLabel = refreshed.lastDailyBillboardCycleLabel || '';
         if (scope !== 'charts') return refreshed;
         return {
           ...refreshed,
-          billboard: carryCovers(prev.billboard || [], refreshed.billboard || []),
-          melon: carryCovers(prev.melon || [], refreshed.melon || []),
+          billboard: carryChartCovers(
+            prev.billboard || [],
+            refreshed.billboard || [],
+          ),
+          billboardDaily: carryChartCovers(
+            prev.billboardDaily || [],
+            refreshed.billboardDaily || [],
+          ),
+          melon: carryChartCovers(prev.melon || [], refreshed.melon || []),
+          albums: carryChartCovers(prev.albums || [], refreshed.albums || []),
         };
       });
     }
@@ -936,9 +1314,11 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
 
     onShowBanner?.(
       scope === 'charts'
-        ? syncSummary
-          ? `Đã đồng bộ BXH & toàn bộ hệ sinh thái: ${syncSummary}`
-          : 'Đã làm mới BXH âm nhạc & đang quét lại ảnh bìa iTunes.'
+        ? subTab === 'billboard_daily'
+          ? `Đã chốt chu kỳ Billboard Ngày${latestDailyCycleLabel ? ` (${latestDailyCycleLabel})` : ''} — biến động tăng/giảm stream đã cập nhật theo nhịp truyện.`
+          : syncSummary
+            ? `Đã đồng bộ BXH & toàn bộ hệ sinh thái: ${syncSummary}`
+            : 'Đã làm mới BXH âm nhạc & đang quét lại ảnh bìa iTunes.'
         : 'Đã cập nhật bảng giá Chứng khoán & Coin theo nhịp thị trường.',
       'info',
     );
@@ -946,11 +1326,22 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
 
   const handleAddTrack = () => {
     const board: ShowbizMusicChartBoard =
-      subTab === 'melon' ? 'melon' : 'billboard';
+      subTab === 'billboard_daily'
+        ? 'billboard_daily'
+        : subTab === 'melon'
+          ? 'melon'
+          : subTab === 'albums'
+            ? 'albums'
+            : 'billboard';
     const title = trackTitle.trim();
     const artist = (trackArtist.trim() || mc.name).trim();
     if (!title) {
-      onShowBanner?.('Hãy nhập tên ca khúc muốn đưa lên BXH.', 'err');
+      onShowBanner?.(
+        board === 'albums'
+          ? 'Hãy nhập tên Album / Mixtape muốn đưa lên BXH.'
+          : 'Hãy nhập tên ca khúc muốn đưa lên BXH.',
+        'err',
+      );
       return;
     }
     let syncNote = '';
@@ -962,6 +1353,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
           title,
           artist,
           storyNote: trackNote.trim() || undefined,
+          ...(board === 'albums' ? { releaseType: 'mixtape' as const } : {}),
         });
         const synced = syncShowbizEcosystemFull(
           state,
@@ -978,14 +1370,23 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
           title,
           artist,
           storyNote: trackNote.trim() || undefined,
+          ...(board === 'albums' ? { releaseType: 'mixtape' as const } : {}),
         }),
       );
     }
     setTrackTitle('');
     setTrackNote('');
     setReleaseOpen(false);
+    const boardDisplay =
+      board === 'billboard'
+        ? 'Billboard Hot 100'
+        : board === 'billboard_daily'
+          ? 'Billboard Ngày'
+          : board === 'albums'
+            ? 'BXH Album / Mixtape (Billboard 200)'
+            : regionMeta.regionalChartTitle;
     onShowBanner?.(
-      `Đã đưa "${title}" (${artist}) lên ${board === 'billboard' ? 'Billboard Hot 100' : regionMeta.regionalChartTitle}${syncNote}.`,
+      `Đã đưa "${title}" (${artist}) lên ${boardDisplay}${syncNote}.`,
       'info',
     );
   };
@@ -1052,14 +1453,30 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
       const boardName =
         entry.board === 'billboard'
           ? `Billboard Hot 100 (${regionMeta.shortLabel})`
-          : `${viewedRegionMeta.regionalChartTitle} (${viewedRegionMeta.shortLabel})`;
+          : entry.board === 'billboard_daily'
+            ? `Billboard Ngày (${economy.lastDailyBillboardCycleLabel || regionMeta.shortLabel})`
+            : entry.board === 'albums'
+              ? `BXH Album / Mixtape · Billboard 200 (${regionMeta.shortLabel})`
+              : `${viewedRegionMeta.regionalChartTitle} (${viewedRegionMeta.shortLabel})`;
       const titleKey = normalizeCharacterKey(entry.title);
       const matchedRel = (phone.musicReleases || []).find(
         (r) =>
+          (entry.releaseId && r.id === entry.releaseId) ||
           normalizeCharacterKey(r.title) === titleKey ||
           (r.tracks || []).some((t) => normalizeCharacterKey(t.title) === titleKey),
       );
-      const featName = entry.featuringArtist || matchedRel?.featuringArtist;
+      const matchedTrack =
+        entry.board !== 'albums' && matchedRel?.tracks?.length
+          ? matchedRel.tracks.find(
+              (t) =>
+                (entry.trackId && t.id === entry.trackId) ||
+                normalizeCharacterKey(t.title) === titleKey,
+            )
+          : undefined;
+      const featName =
+        entry.featuringArtist ||
+        matchedTrack?.featuredArtist ||
+        matchedRel?.featuringArtist;
       const featText = featName ? ` (ft. ${featName})` : '';
       const coverMetaStr = formatVisualImageMetaSummary(
         entry.coverMeta || matchedRel?.coverMeta,
@@ -1068,15 +1485,44 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
       const coverText = coverMetaStr
         ? `\n- Ảnh bìa chính thức: ${coverMetaStr} (KHÔNG tự bịa ảnh bìa khác).`
         : '';
-      const fullLyric = (matchedRel?.lyrics || '').trim();
-      const lyricSection = fullLyric
-        ? `\n- Toàn bộ lyric chính thức (nếu NPC / fan nghe nhạc, họ nghe trọn bài, phản hồi tự nhiên đa dạng theo cá tính riêng và đúng mối quan hệ trong truyện):\n${fullLyric.slice(0, 6000)}`
-        : '';
+      const trackBreakdown =
+        entry.board === 'albums' && matchedRel?.tracks && matchedRel.tracks.length > 0
+          ? `\n- Tracklist tách lẻ (${matchedRel.tracks.length} bài, mỗi bài có stream & thứ hạng riêng):\n${matchedRel.tracks
+              .map((tr) => {
+                const rankBits = [
+                  tr.billboardCurrentRank ? `Billboard #${tr.billboardCurrentRank}` : '',
+                  tr.spotifyGlobalRank ? `Spotify Global #${tr.spotifyGlobalRank}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return `  • #${String(tr.trackNumber).padStart(2, '0')} "${tr.title}"${tr.featuredArtist ? ` ft. ${tr.featuredArtist}` : ''} — ${formatCompactCountDot(tr.spotifyStreams || 0)} stream${rankBits ? ` (${rankBits})` : ''}`;
+              })
+              .join('\n')}`
+          : '';
+      const dailyDeltaText =
+        entry.board === 'billboard_daily' &&
+        typeof entry.streamDelta === 'number'
+          ? `, biến động chu kỳ: ${formatSignedStreamDelta(entry.streamDelta)} stream (${formatSignedPct(entry.streamDeltaPct || 0)})${
+              typeof entry.prevDailyStreams === 'number'
+                ? ` so với ${formatCompactCountDot(entry.prevDailyStreams)}/ngày chu kỳ trước`
+                : ''
+            }`
+          : '';
+      const fullLyric = (matchedTrack?.lyrics || matchedRel?.lyrics || '').trim();
+      const lyricSection =
+        entry.board !== 'albums' && fullLyric
+          ? `\n- Toàn bộ lyric chính thức (nếu NPC / fan nghe nhạc, họ nghe trọn bài, phản hồi tự nhiên đa dạng theo cá tính riêng và đúng mối quan hệ trong truyện):\n${fullLyric.slice(0, 6000)}`
+          : '';
+      const subjectLabel =
+        entry.board === 'albums'
+          ? `${getMusicReleaseProjectLabel(entry.releaseType || matchedRel?.releaseType)} "${entry.title}"${entry.trackCount ? ` (${entry.trackCount} bài)` : ''}`
+          : `Ca khúc "${entry.title}"${featText}${entry.parentReleaseTitle ? ` (track lẻ từ ${getMusicReleaseProjectLabel(entry.releaseType)} "${entry.parentReleaseTitle}")` : ''}`;
       onBridgeToStory(
-        `[Cập nhật từ Điện thoại Showbiz — ${boardName}]\nCa khúc "${entry.title}"${featText} của ${entry.artist} hiện đang giữ hạng #${entry.rank} (${entry.streamsLabel}, đỉnh #${entry.peakRank}). ${entry.storyNote ? `Ghi nhận: ${entry.storyNote}. ` : ''}${coverText}${lyricSection}\nHãy đưa diễn biến bảng xếp hạng này vào mạch truyện hiện tại một cách tự nhiên.`,
+        `[Cập nhật từ Điện thoại Showbiz — ${boardName}]\n${subjectLabel} của ${entry.artist} hiện đang giữ hạng #${entry.rank} (${entry.streamsLabel}${dailyDeltaText}, đỉnh #${entry.peakRank}). ${entry.storyNote ? `Ghi nhận: ${entry.storyNote}. ` : ''}${coverText}${trackBreakdown}${lyricSection}\nHãy đưa diễn biến bảng xếp hạng này vào mạch truyện hiện tại một cách tự nhiên.`,
       );
     },
     [
+      economy.lastDailyBillboardCycleLabel,
       onBridgeToStory,
       phone.musicReleases,
       regionMeta.shortLabel,
@@ -1218,10 +1664,17 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
       const boardLabel =
         shareTarget.board === 'billboard'
           ? 'Billboard Hot 100'
-          : viewedRegionMeta.regionalChartTitle;
+          : shareTarget.board === 'billboard_daily'
+            ? 'Billboard Ngày'
+            : shareTarget.board === 'albums'
+              ? 'BXH Album / Mixtape (Billboard 200)'
+              : viewedRegionMeta.regionalChartTitle;
       const titleKey = normalizeCharacterKey(shareTarget.title);
       const matchedRel = (phone.musicReleases || []).find(
-        (r) => normalizeCharacterKey(r.title) === titleKey,
+        (r) =>
+          (shareTarget.releaseId && r.id === shareTarget.releaseId) ||
+          normalizeCharacterKey(r.title) === titleKey ||
+          (r.tracks || []).some((t) => normalizeCharacterKey(t.title) === titleKey),
       );
       const coverSrc = resolveEntryCover(shareTarget);
       const thumbSrc =
@@ -1285,8 +1738,17 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
 
   // Source 2: Auto-fetch iTunes single/album covers sequentially (3 songs/wave, 150ms delay) for ALL rows lacking valid iTunes coverUrl
   useEffect(() => {
-    if (subTab !== 'billboard' && subTab !== 'melon') return;
+    if (
+      subTab !== 'billboard' &&
+      subTab !== 'billboard_daily' &&
+      subTab !== 'melon' &&
+      subTab !== 'albums'
+    ) {
+      return;
+    }
     const board: ShowbizMusicChartBoard = subTab;
+    const ecoBoardKey: 'billboard' | 'billboardDaily' | 'melon' | 'albums' =
+      board === 'billboard_daily' ? 'billboardDaily' : board;
     const forceRetry = forceRetryCoversRef.current;
     forceRetryCoversRef.current = false;
 
@@ -1342,7 +1804,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
               if (sig) chunkBySig.set(sig, url);
             }
             onUpdateEconomy((prev) => {
-              const list = prev[board] || [];
+              const list = prev[ecoBoardKey] || [];
               let changed = false;
               const nextList = list.map((item) => {
                 const sig = `${normalizeCharacterKey(item.title)}::${normalizeCharacterKey(item.artist)}`;
@@ -1352,7 +1814,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
                 return { ...item, coverUrl: url };
               });
               if (!changed) return prev;
-              return { ...prev, [board]: nextList };
+              return { ...prev, [ecoBoardKey]: nextList };
             });
           },
         },
@@ -1394,7 +1856,10 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
     (item: ShowbizMusicChartEntry) => item.id,
     [],
   );
-  const estimateChartRowHeight = useCallback(() => 66, []);
+  const estimateChartRowHeight = useCallback(
+    () => (subTab === 'billboard_daily' ? 76 : 66),
+    [subTab],
+  );
   const renderChartRow = useCallback(
     (item: ShowbizMusicChartEntry) => (
       <MusicChartRow
@@ -1686,7 +2151,11 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
     ],
   );
 
-  const isChartsTab = subTab === 'billboard' || subTab === 'melon';
+  const isChartsTab =
+    subTab === 'billboard' ||
+    subTab === 'billboard_daily' ||
+    subTab === 'melon' ||
+    subTab === 'albums';
   const isInstagramTab = subTab === 'instagram';
   const isMarketTab = subTab === 'stock' || subTab === 'crypto';
 
@@ -1701,15 +2170,21 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
               <h3 className="truncate text-[13px] font-bold text-slate-50">
                 {isInstagramTab
                   ? 'Top 100 Instagram Followers'
-                  : 'BXH Âm nhạc & Thị trường'}
+                  : subTab === 'billboard_daily'
+                    ? 'Billboard Ngày · Biến động Stream'
+                    : 'BXH Âm nhạc & Thị trường'}
               </h3>
             </div>
             <p className="mt-0.5 truncate text-[10.5px] text-slate-400">
               {isInstagramTab
                 ? 'Bảng xếp hạng ổn định gồm nghệ sĩ, sao toàn cầu & giới truyền thông/báo chí.'
                 : isChartsTab
-                  ? economy.lastChartSummary ||
-                    'Thứ hạng phản ứng theo sức nóng nghệ sĩ & diễn biến truyện.'
+                  ? subTab === 'billboard_daily'
+                    ? `${economy.lastDailyBillboardCycleLabel || currentStoryClockStamp.dateLabel} — Stream tăng/giảm tự động theo từng chu kỳ cập nhật của truyện.`
+                    : subTab === 'albums'
+                      ? 'BXH riêng dành cho Album, Mixtape & EP — tách biệt hoàn toàn với BXH bài hát đơn lẻ.'
+                      : economy.lastChartSummary ||
+                        'Thứ hạng phản ứng theo sức nóng nghệ sĩ & diễn biến truyện.'
                   : economy.lastMarketSummary ||
                     'Giá cổ phiếu giải trí & Coin đồng bộ theo nhịp cốt truyện.'}
             </p>
@@ -1725,7 +2200,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
                 className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-fuchsia-500/18 px-2.5 text-[11.5px] font-semibold text-fuchsia-100 ring-1 ring-inset ring-fuchsia-400/35 transition-colors hover:bg-fuchsia-500/28 whitespace-nowrap"
               >
                 <Plus className="h-3.5 w-3.5 shrink-0" />
-                <span>Ra mắt bài</span>
+                <span>{subTab === 'albums' ? 'Thêm Album' : 'Ra mắt bài'}</span>
               </button>
             )}
             <button
@@ -1734,7 +2209,9 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
               className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-emerald-500/18 px-2.5 text-[11.5px] font-semibold text-emerald-100 ring-1 ring-inset ring-emerald-400/35 transition-colors hover:bg-emerald-500/28 whitespace-nowrap"
             >
               <RefreshCw className="h-3.5 w-3.5 shrink-0" />
-              <span>Làm mới</span>
+              <span>
+                {subTab === 'billboard_daily' ? 'Cập nhật chu kỳ' : 'Làm mới'}
+              </span>
             </button>
           </div>
         </div>
@@ -1747,6 +2224,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
           {(
             [
               { id: 'billboard', label: 'Billboard', icon: Flame },
+              { id: 'billboard_daily', label: 'Billboard Ngày', icon: Activity },
               {
                 id: 'melon',
                 label:
@@ -1761,6 +2239,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
                           : 'Top Khu vực',
                 icon: Music2,
               },
+              { id: 'albums', label: 'Album / Mixtape', icon: Disc3 },
               { id: 'instagram', label: 'IG Top 100', icon: Camera },
               { id: 'stock', label: 'Cổ phiếu', icon: TrendingUp },
               { id: 'crypto', label: 'Coin', icon: Bitcoin },
@@ -1778,7 +2257,11 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
                   active
                     ? t.id === 'instagram'
                       ? 'bg-rose-500/22 text-rose-100 ring-1 ring-inset ring-rose-400/40'
-                      : 'bg-sky-500/22 text-sky-100 ring-1 ring-inset ring-sky-400/40'
+                      : t.id === 'billboard_daily'
+                        ? 'bg-emerald-500/22 text-emerald-100 ring-1 ring-inset ring-emerald-400/40'
+                        : t.id === 'albums'
+                          ? 'bg-amber-500/22 text-amber-100 ring-1 ring-inset ring-amber-400/40'
+                          : 'bg-sky-500/22 text-sky-100 ring-1 ring-inset ring-sky-400/40'
                     : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
                 }`}
               >
@@ -1797,10 +2280,15 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
             <div className="space-y-2.5 rounded-2xl border border-fuchsia-400/25 bg-[#12192c] p-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-100">
-                  Đưa ca khúc mới lên{' '}
-                  {subTab === 'billboard'
-                    ? 'Billboard Hot 100'
-                    : regionMeta.regionalChartTitle}
+                  {subTab === 'albums'
+                    ? 'Đưa Album / Mixtape mới lên BXH Album / Mixtape'
+                    : `Đưa ca khúc mới lên ${
+                        subTab === 'billboard'
+                          ? 'Billboard Hot 100'
+                          : subTab === 'billboard_daily'
+                            ? 'Billboard Ngày'
+                            : regionMeta.regionalChartTitle
+                      }`}
                 </span>
                 <button
                   type="button"
@@ -1942,6 +2430,78 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
                 })}
             </div>
 
+            {subTab === 'billboard_daily' && dailyChartStats && (
+              <div className="space-y-2 rounded-xl border border-emerald-400/20 bg-emerald-500/[0.06] p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-emerald-200">
+                    <Activity className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                    <span>
+                      {economy.lastDailyBillboardCycleLabel ||
+                        `${currentStoryClockStamp.dateLabel} · Chu kỳ #${economy.dailyBillboardCycleCount || 1}`}
+                    </span>
+                  </span>
+                  <span className="font-semibold text-slate-200 tabular-nums">
+                    Top 100:{' '}
+                    {formatCompactCountDot(dailyChartStats.totalDailyStreams)}
+                    /ngày{' '}
+                    <span
+                      className={
+                        dailyChartStats.totalStreamDelta >= 0
+                          ? 'text-emerald-300'
+                          : 'text-rose-300'
+                      }
+                    >
+                      ({formatSignedStreamDelta(dailyChartStats.totalStreamDelta)})
+                    </span>
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="inline-flex rounded-xl bg-[#090f1d] p-0.5 ring-1 ring-inset ring-white/[0.08]">
+                    {(
+                      [
+                        {
+                          id: 'all' as const,
+                          label: `Tất cả (${dailyChartStats.totalCount})`,
+                        },
+                        {
+                          id: 'up' as const,
+                          label: `▲ Tăng (${dailyChartStats.risersCount})`,
+                        },
+                        {
+                          id: 'down' as const,
+                          label: `▼ Giảm (${dailyChartStats.fallersCount})`,
+                        },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setDailyMoveFilter(opt.id)}
+                        className={`min-h-[28px] rounded-lg px-2 text-[10px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                          dailyMoveFilter === opt.id
+                            ? opt.id === 'up'
+                              ? 'bg-emerald-500/25 text-emerald-100'
+                              : opt.id === 'down'
+                                ? 'bg-rose-500/25 text-rose-100'
+                                : 'bg-sky-500/25 text-sky-100'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {dailyChartStats.topGainer && (
+                    <span className="truncate text-[10px] font-semibold text-emerald-200/95 tabular-nums">
+                      Bứt phá nhất: “{dailyChartStats.topGainer.title}” (
+                      {formatSignedPct(dailyChartStats.topGainerPct)})
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-1.5">
               <div className="relative min-w-[140px] flex-1">
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -2033,16 +2593,23 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
               <span>
                 {subTab === 'billboard'
                   ? `Billboard Hot 100 · ${regionMeta.shortLabel}`
-                  : `${viewedRegionMeta.regionalChartTitle} · ${viewedRegionMeta.shortLabel}`}
+                  : subTab === 'billboard_daily'
+                    ? `Billboard Ngày · ${economy.lastDailyBillboardCycleLabel || regionMeta.shortLabel}`
+                    : subTab === 'albums'
+                      ? `BXH Album / Mixtape (Billboard 200) · ${regionMeta.shortLabel}`
+                      : `${viewedRegionMeta.regionalChartTitle} · ${viewedRegionMeta.shortLabel}`}
               </span>
               <span className="tabular-nums">
-                {visibleChartEntries.length}/{filteredChartEntries.length} ca khúc
+                {visibleChartEntries.length}/{filteredChartEntries.length}{' '}
+                {subTab === 'albums' ? 'album / mixtape' : 'ca khúc'}
               </span>
             </div>
 
             {visibleChartEntries.length === 0 ? (
               <div className="p-5 text-center text-xs text-slate-400">
-                Không tìm thấy ca khúc khớp bộ lọc.
+                {subTab === 'albums'
+                  ? 'Không tìm thấy album / mixtape khớp bộ lọc.'
+                  : 'Không tìm thấy ca khúc khớp bộ lọc.'}
               </div>
             ) : visibleChartEntries.length <= 15 ? (
               <div>

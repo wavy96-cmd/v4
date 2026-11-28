@@ -8401,16 +8401,31 @@ export default function App() {
           (rawNextPhone.economy?.billboard || []).some(
             (e, i) => e.coverUrl !== curPhone.economy?.billboard?.[i]?.coverUrl,
           )) ||
+        (curPhone.economy?.billboardDaily !== rawNextPhone.economy?.billboardDaily &&
+          (rawNextPhone.economy?.billboardDaily || []).some(
+            (e, i) =>
+              e.coverUrl !== curPhone.economy?.billboardDaily?.[i]?.coverUrl,
+          )) ||
         (curPhone.economy?.melon !== rawNextPhone.economy?.melon &&
           (rawNextPhone.economy?.melon || []).some(
             (e, i) => e.coverUrl !== curPhone.economy?.melon?.[i]?.coverUrl,
           )) ||
+        (curPhone.economy?.albums !== rawNextPhone.economy?.albums &&
+          (rawNextPhone.economy?.albums || []).some(
+            (e, i) => e.coverUrl !== curPhone.economy?.albums?.[i]?.coverUrl,
+          )) ||
         (curPhone.spotifyCharts !== rawNextPhone.spotifyCharts &&
-          (['global_100', 'regional_100', 'viral_50', 'genre_100'] as const).some(
-            (board) =>
-              (rawNextPhone.spotifyCharts?.[board] || []).some(
-                (e, i) => e.coverUrl !== curPhone.spotifyCharts?.[board]?.[i]?.coverUrl,
-              ),
+          ([
+            'global_100',
+            'regional_100',
+            'viral_50',
+            'genre_100',
+            'albums_100',
+          ] as const).some((board) =>
+            (rawNextPhone.spotifyCharts?.[board] || []).some(
+              (e, i) =>
+                e.coverUrl !== curPhone.spotifyCharts?.[board]?.[i]?.coverUrl,
+            ),
           ));
 
       if (didAvatarChange || didChartCoverChange) {
@@ -8429,7 +8444,10 @@ export default function App() {
         curPhone.economy?.personalBalanceUsd !== rawNextPhone.economy?.personalBalanceUsd ||
         curPhone.economy?.companyBalanceUsd !== rawNextPhone.economy?.companyBalanceUsd ||
         curPhone.economy?.billboard !== rawNextPhone.economy?.billboard ||
+        curPhone.economy?.billboardDaily !== rawNextPhone.economy?.billboardDaily ||
+        curPhone.economy?.lastDailyBillboardCycleKey !== rawNextPhone.economy?.lastDailyBillboardCycleKey ||
         curPhone.economy?.melon !== rawNextPhone.economy?.melon ||
+        curPhone.economy?.albums !== rawNextPhone.economy?.albums ||
         curPhone.economy?.studioWavFiles !== rawNextPhone.economy?.studioWavFiles ||
         curPhone.economy?.equipmentCatalog !== rawNextPhone.economy?.equipmentCatalog ||
         curPhone.economy?.realEstate !== rawNextPhone.economy?.realEstate ||

@@ -68,6 +68,7 @@ import {
 } from '../utils/showbizMediaEngine';
 import { getShowbizMcProfile, makeShowbizHandle } from '../utils/showbizPhone';
 import {
+  getMusicReleaseProjectLabel,
   getShowbizRegionMeta,
   resolveActiveFourBarFocus,
   SHOWBIZ_LYRIC_BAR_PRESETS,
@@ -111,6 +112,8 @@ const RELEASE_TYPE_LABELS: Record<ShowbizMusicReleaseType, string> = {
   demo: 'Demo / Audio',
   live: 'Live Stage',
   ep: 'EP / Mini Album',
+  mixtape: 'Mixtape',
+  album: 'Album (LP)',
 };
 
 const TRENDING_CATEGORY_LABELS: Record<ShowbizTrendingCategory, string> = {
@@ -3202,15 +3205,25 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                       </p>
                     )}
 
-                    {/* EP / Mini Album Multi-Track Viewer OR Single Track Lyrics & 4-Bar Viewer */}
+                    {/* Mixtape / Album / EP Multi-Track Viewer OR Single Track Lyrics & 4-Bar Viewer */}
                     {selectedRelease.tracks && selectedRelease.tracks.length > 0 ? (
                       <div className="space-y-2.5 rounded-xl border border-indigo-400/25 bg-[#0a1120] p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-bold text-indigo-200">
+                          <span className="inline-flex flex-wrap items-center gap-1.5 text-[11.5px] font-bold text-indigo-200">
                             <FileText className="h-3.5 w-3.5" />
                             <span>
-                              Tracklist EP ({selectedRelease.tracks.length} ca khúc)
+                              Tracklist {getMusicReleaseProjectLabel(selectedRelease.releaseType)} ({selectedRelease.tracks.length} ca khúc tách riêng)
                             </span>
+                            {selectedRelease.albumChartCurrentRank && (
+                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-200 ring-1 ring-inset ring-amber-400/30">
+                                BXH Album #{selectedRelease.albumChartCurrentRank}
+                              </span>
+                            )}
+                            {selectedRelease.spotifyAlbumRank && (
+                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200 ring-1 ring-inset ring-emerald-400/30">
+                                Spotify Albums #{selectedRelease.spotifyAlbumRank}
+                              </span>
+                            )}
                           </span>
                           {activeEpTrack?.lyrics && (
                             <button
@@ -3227,10 +3240,18 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                           )}
                         </div>
 
-                        {/* Clickable Track Selector Pills */}
+                        {/* Clickable Track Selector Pills with per-track stats */}
                         <div className="flex flex-wrap gap-1.5">
                           {selectedRelease.tracks.map((tr) => {
                             const isCur = activeEpTrack?.id === tr.id;
+                            const trBestRank =
+                              tr.billboardCurrentRank
+                                ? `BB #${tr.billboardCurrentRank}`
+                                : tr.spotifyGlobalRank
+                                  ? `SP #${tr.spotifyGlobalRank}`
+                                  : tr.spotifyRegionalRank
+                                    ? `Top #${tr.spotifyRegionalRank}`
+                                    : '';
                             return (
                               <button
                                 key={tr.id}
@@ -3248,6 +3269,11 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                                 <span className="max-w-[140px] truncate">
                                   {tr.title}
                                 </span>
+                                {trBestRank && (
+                                  <span className="rounded bg-sky-500/20 px-1 py-0.5 text-[9px] font-bold text-sky-200 tabular-nums">
+                                    {trBestRank}
+                                  </span>
+                                )}
                               </button>
                             );
                           })}
@@ -3263,6 +3289,38 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                                   {activeEpTrack.featuredArtist && (
                                     <span className="ml-1.5 font-normal text-fuchsia-300">
                                       (feat. {activeEpTrack.featuredArtist})
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-300 tabular-nums">
+                                  {typeof activeEpTrack.spotifyStreams === 'number' &&
+                                    activeEpTrack.spotifyStreams > 0 && (
+                                      <span className="text-emerald-300">
+                                        {formatCompactMediaCount(activeEpTrack.spotifyStreams)} stream
+                                        {activeEpTrack.spotifyDailyStreams
+                                          ? ` (${formatCompactMediaCount(activeEpTrack.spotifyDailyStreams)}/ngày)`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  {typeof activeEpTrack.viewsCount === 'number' &&
+                                    activeEpTrack.viewsCount > 0 && (
+                                      <span className="text-rose-300">
+                                        {formatCompactMediaCount(activeEpTrack.viewsCount)} view
+                                      </span>
+                                    )}
+                                  {activeEpTrack.billboardCurrentRank && (
+                                    <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-sky-200">
+                                      Billboard #{activeEpTrack.billboardCurrentRank}
+                                    </span>
+                                  )}
+                                  {activeEpTrack.spotifyGlobalRank && (
+                                    <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200">
+                                      Spotify Global #{activeEpTrack.spotifyGlobalRank}
+                                    </span>
+                                  )}
+                                  {activeEpTrack.melonCurrentRank && (
+                                    <span className="rounded bg-fuchsia-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-fuchsia-200">
+                                      Khu vực #{activeEpTrack.melonCurrentRank}
                                     </span>
                                   )}
                                 </div>

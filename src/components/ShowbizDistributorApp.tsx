@@ -56,6 +56,8 @@ import {
 import { getShowbizMcProfile, makeShowbizHandle } from '../utils/showbizPhone';
 import {
   buildRegionSpotifyCharts,
+  ensureReleasePerTrackStats,
+  getMusicReleaseProjectLabel,
   getShowbizRegionMeta,
   resolveActiveFourBarFocus,
   resolveShowbizRegion,
@@ -98,6 +100,8 @@ const RELEASE_TYPE_LABELS: Record<ShowbizMusicReleaseType, string> = {
   single: 'Single',
   mv: 'MV Official',
   ep: 'EP / Mini Album',
+  mixtape: 'Mixtape',
+  album: 'Album (LP)',
   demo: 'Demo / SoundCloud Cut',
   live: 'Live Session',
 };
@@ -205,7 +209,10 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
       );
       const [expandedTrackId, setExpandedTrackId] = useState<string>('');
 
-      const isEpMode = releaseType === 'ep';
+      const isEpMode =
+        releaseType === 'ep' ||
+        releaseType === 'mixtape' ||
+        releaseType === 'album';
 
       const activeExpandedTrackId = useMemo(() => {
         if (!epTracks.length) return '';
@@ -269,7 +276,13 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
             `Bản thu ${wav.fileName} từ ${wav.studioNameSnapshot || 'Phòng thu Studio'} (${wav.audioQualityScore}/100 điểm âm thanh · ${wav.durationLabel}).`,
           );
         }
-        if (releaseType === 'ep') setReleaseType('single');
+        if (
+          releaseType === 'ep' ||
+          releaseType === 'mixtape' ||
+          releaseType === 'album'
+        ) {
+          setReleaseType('single');
+        }
         onShowBanner?.(
           `Đã gán file ${wav.fileName} (${wav.audioQualityScore}/100 điểm) kèm full lyric${wav.coverAvatarData || wav.coverThumbData ? ' & ảnh bìa' : ''}${wav.featuringArtist ? ` · ft. ${wav.featuringArtist}` : ''} từ Phòng thu Studio.`,
           'info',
@@ -632,7 +645,7 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
             ),
           );
 
-          const finalizedRelease: ShowbizMusicRelease = {
+          const baseFinalizedRelease: ShowbizMusicRelease = {
             ...draftRelease,
             viewsCount: selectedPlatforms.includes('youtube')
               ? boostedViews
@@ -655,6 +668,13 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
               : {}),
             lastRefreshedAt: Date.now(),
           };
+          const finalizedRelease: ShowbizMusicRelease =
+            baseFinalizedRelease.tracks && baseFinalizedRelease.tracks.length > 0
+              ? {
+                  ...baseFinalizedRelease,
+                  tracks: ensureReleasePerTrackStats(baseFinalizedRelease),
+                }
+              : baseFinalizedRelease;
 
           const distRecord: ShowbizDistributionRecord = {
             id: `sb_dist_${now}`,
@@ -748,7 +768,13 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
                 hashtags: [
                   '#NewMusic',
                   ...(normalizedTracks && normalizedTracks.length > 0
-                    ? ['#NewEP']
+                    ? [
+                        releaseType === 'mixtape'
+                          ? '#NewMixtape'
+                          : releaseType === 'album'
+                            ? '#NewAlbum'
+                            : '#NewEP',
+                      ]
                     : []),
                   `#${cleanTitle.replace(/[^a-zA-Z0-9]/g, '').slice(0, 18) || 'Release'}`,
                 ],
@@ -879,8 +905,9 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
             setExpandedTrackId(freshTracks[0].id);
           }
 
+          const projLabel = getMusicReleaseProjectLabel(releaseType);
           onShowBanner?.(
-            `Đã phân phối ${normalizedTracks && normalizedTracks.length > 0 ? `EP "${cleanTitle}" (${normalizedTracks.length} track)` : `"${cleanTitle}"`}${featuringArtist.trim() ? ` ft. ${featuringArtist.trim()}` : ''}${selectedWav ? ` (từ ${selectedWav.fileName})` : ''} lên ${selectedPlatforms.length} nền tảng · +${formatCompactCountDot(boostedSpotifyStreams)} stream Spotify · Royalty đầu kỳ ${formatUsdStandard(estRoyaltyUsd)}.`,
+            `Đã phân phối ${normalizedTracks && normalizedTracks.length > 0 ? `${projLabel} "${cleanTitle}" (${normalizedTracks.length} track tách chỉ số & BXH riêng)` : `"${cleanTitle}"`}${featuringArtist.trim() ? ` ft. ${featuringArtist.trim()}` : ''}${selectedWav ? ` (từ ${selectedWav.fileName})` : ''} lên ${selectedPlatforms.length} nền tảng · +${formatCompactCountDot(boostedSpotifyStreams)} stream Spotify · Royalty đầu kỳ ${formatUsdStandard(estRoyaltyUsd)}.`,
             'info',
           );
         } finally {
@@ -902,30 +929,45 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
           rel?.coverDescription || rec.coverDescription || rel?.coverPrompt || '',
         );
         const fullLyrics = (rel?.lyrics || rec.lyrics || '').trim();
+        const projLabel = getMusicReleaseProjectLabel(rel?.releaseType);
         const trackListLine =
           rel?.tracks && rel.tracks.length > 0
-            ? `\nTracklist (${rel.tracks.length} bài):\n${rel.tracks
-                .slice(0, 10)
-                .map(
-                  (t) =>
-                    `  #${t.trackNumber} ${t.title}${t.featuredArtist ? ` ft. ${t.featuredArtist}` : ''}${t.lyrics?.trim() ? `\n${t.lyrics.trim()}` : ''}`,
-                )
+            ? `\nTracklist ${projLabel} (${rel.tracks.length} bài — mỗi track tính stream & BXH ca khúc ĐỘC LẬP, không gom cục):\n${rel.tracks
+                .slice(0, 12)
+                .map((t) => {
+                  const tStats: string[] = [];
+                  if (t.spotifyStreams) {
+                    tStats.push(`${formatCompactCountDot(t.spotifyStreams)} stream`);
+                  }
+                  if (t.billboardCurrentRank) {
+                    tStats.push(`Billboard #${t.billboardCurrentRank}`);
+                  }
+                  if (t.spotifyGlobalRank) {
+                    tStats.push(`Spotify Global #${t.spotifyGlobalRank}`);
+                  }
+                  return `  #${t.trackNumber} "${t.title}"${t.featuredArtist ? ` ft. ${t.featuredArtist}` : ''}${tStats.length ? ` [${tStats.join(' · ')}]` : ''}${t.lyrics?.trim() ? `\n${t.lyrics.trim()}` : ''}`;
+                })
                 .join('\n')}`
+            : '';
+        const albumRankStr = rel?.albumChartCurrentRank
+          ? `, BXH Album/Mixtape #${rel.albumChartCurrentRank}`
+          : rel?.spotifyAlbumRank
+            ? `, Spotify Top Albums #${rel.spotifyAlbumRank}`
             : '';
         onBridgeToStory(
           `[Phân phối nhạc đa nền tảng — ${rec.distributorName}${rec.sourceWavFileName ? ` · File ${rec.sourceWavFileName}` : ''}]\n` +
-            `${mc.name} vừa chính thức phát hành "${rec.title}"${featStr}${rec.trackCount && rec.trackCount > 1 ? ` (EP ${rec.trackCount} track)` : ''} qua ${rec.distributorName} lên ${rec.platforms.join(', ')} tại thị trường ${regionMeta.shortLabel}.` +
-            `${rel ? ` Ghi nhận hiện tại: ${formatCompactCountDot(rel.viewsCount)} view YouTube, ${formatCompactCountDot(rel.spotifyStreams || 0)} stream Spotify${rel.billboardCurrentRank ? `, Billboard #${rel.billboardCurrentRank}` : ''}${rel.audioQualityScore ? `, chất lượng phòng thu ${rel.audioQualityScore}/100` : ''}, doanh thu bản quyền ${formatUsdStandard(rel.royaltyEarnedUsd || rec.estimatedRoyaltyUsd)}.` : ''}` +
+            `${mc.name} vừa chính thức phát hành "${rec.title}"${featStr}${rec.trackCount && rec.trackCount > 1 ? ` (${projLabel} ${rec.trackCount} track)` : ''} qua ${rec.distributorName} lên ${rec.platforms.join(', ')} tại thị trường ${regionMeta.shortLabel}.` +
+            `${rel ? ` Ghi nhận hiện tại: ${formatCompactCountDot(rel.viewsCount)} view YouTube, ${formatCompactCountDot(rel.spotifyStreams || 0)} tổng stream Spotify${albumRankStr}${rel.billboardCurrentRank ? `, Track nổi bật Billboard Hot 100 #${rel.billboardCurrentRank}` : ''}${rel.audioQualityScore ? `, chất lượng phòng thu ${rel.audioQualityScore}/100` : ''}, doanh thu bản quyền ${formatUsdStandard(rel.royaltyEarnedUsd || rec.estimatedRoyaltyUsd)}.` : ''}` +
             (realCoverDesc
               ? `\nẢNH BÌA CHÍNH THỨC (PHẢI mô tả đúng nếu có nhắc, TUYỆT ĐỐI không tự bịa ảnh bìa khác): ${realCoverDesc}`
               : rec.coverAvatarData || rec.coverThumbData || rel?.coverAvatarData || rel?.coverThumbData
-                ? `\nBài hát đã có ảnh bìa chính thức đính kèm trên hệ thống Showbiz Phone (giữ đúng concept "${rec.title}", không tự bịa hình ảnh trái ngược).`
+                ? `\nSản phẩm đã có ảnh bìa chính thức đính kèm trên hệ thống Showbiz Phone (giữ đúng concept "${rec.title}", không tự bịa hình ảnh trái ngược).`
                 : '') +
             trackListLine +
             (!trackListLine && fullLyrics
               ? `\nTOÀN BỘ LỜI BÀI HÁT CHÍNH THỨC (FULL LYRICS — ĐẦY ĐỦ VERSE/CHORUS/BRIDGE):\n${fullLyrics}`
               : '') +
-            `\nYÊU CẦU KHI CẮT CẢNH SANG NPC / KHÁN GIẢ / MXH NGHE NHẠC: Để họ nghe TRỌN VẸN cả bài hát (KHÔNG ép "4 bar nghe thử", KHÔNG yêu cầu người chơi dán lại lyric hay ảnh bìa), rồi phản ứng tự nhiên, đa sắc thái theo tính cách từng người (trích dẫn câu lyric ấn tượng, nhận xét vibe, giai điệu, phối khí, sản xuất âm nhạc và ảnh bìa thật). TUYỆT ĐỐI không tự bịa cuộc gặp gỡ chưa có với ${mc.name}.`,
+            `\nYÊU CẦU KHI CẮT CẢNH SANG NPC / KHÁN GIẢ / MXH NGHE NHẠC: Phân biệt rõ BXH Album/Mixtape với BXH từng ca khúc lẻ; để họ nghe TRỌN VẸN từng bài rồi phản ứng tự nhiên, đa sắc thái theo tính cách từng người (trích dẫn câu lyric ấn tượng, nhận xét vibe, giai điệu, phối khí, sản xuất âm nhạc và ảnh bìa thật). TUYỆT ĐỐI không tự bịa cuộc gặp gỡ chưa có với ${mc.name}.`,
           { autoSend: true },
         );
       };
@@ -1226,7 +1268,7 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
             <label className="block space-y-1">
               <span className="text-[11px] font-semibold text-slate-300">
                 {isEpMode
-                  ? 'Concept chung của EP / Mini Album (các track kế thừa nếu để trống)'
+                  ? `Concept chung của ${RELEASE_TYPE_LABELS[releaseType]} (các track kế thừa nếu để trống)`
                   : 'Concept / Thông cáo báo chí ngắn'}
               </span>
               <textarea
@@ -1236,7 +1278,7 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
                 maxLength={600}
                 placeholder={
                   isEpMode
-                    ? 'Chủ đề xuyên suốt EP, câu chuyện âm nhạc, nhà sản xuất chính...'
+                    ? `Chủ đề xuyên suốt ${RELEASE_TYPE_LABELS[releaseType]}, câu chuyện âm nhạc, nhà sản xuất chính...`
                     : 'Bối cảnh thu âm, thông điệp, producer đồng hành...'
                 }
                 className="w-full rounded-xl bg-[#090f1d] p-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
@@ -1387,11 +1429,11 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
                     <span className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-100">
                       <ListMusic className="h-4 w-4 text-indigo-300" />
                       <span>
-                        Tracklist EP / Mini Album ({epTracks.length} bài)
+                        Tracklist {RELEASE_TYPE_LABELS[releaseType]} ({epTracks.length} bài)
                       </span>
                     </span>
                     <p className="mt-0.5 text-[10.5px] text-slate-400">
-                      Mỗi track có Lyric, Preset 4 Bar và Concept riêng — đồng bộ đầy đủ khi phát hành.
+                      Bản {getMusicReleaseProjectLabel(releaseType)} sẽ xếp hạng riêng ở BXH Album / Mixtape; từng bài bên trong có chỉ số stream &amp; thứ hạng ca khúc độc lập (không bị gom cục).
                     </p>
                   </div>
                   <button

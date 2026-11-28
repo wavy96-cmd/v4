@@ -16,6 +16,7 @@ import type {
   ShowbizMarketAsset,
   ShowbizMusicChartBoard,
   ShowbizMusicChartEntry,
+  ShowbizMusicReleaseType,
   ShowbizPhoneContact,
   ShowbizPhoneState,
   ShowbizPortfolioHolding,
@@ -52,10 +53,15 @@ import {
 } from './showbizWardrobeShop';
 import {
   buildRegionMusicChartTop100,
+  ensureReleasePerTrackStats,
+  getMusicReleaseProjectLabel,
   getShowbizRegionMeta,
   isForeignCreatorForRegion,
+  isMultiTrackProjectRelease,
   resolveShowbizRegion,
 } from './showbizRegionEngine';
+import { computeActiveBeefFameMultiplier } from './showbizBeefEngine';
+import { getStoryClockStamp } from './storyClock';
 
 export interface ShowbizWallpaperThemeMeta {
   id: ShowbizWallpaperThemeId;
@@ -432,6 +438,7 @@ function buildStoryChartCandidates(
   phone: ShowbizPhoneState,
 ): Array<{
   key: string;
+  targetScope: 'songs' | 'albums';
   artist: string;
   title: string;
   contactId?: string;
@@ -439,9 +446,20 @@ function buildStoryChartCandidates(
   dailyStreams: number;
   isMc?: boolean;
   storyNote: string;
+  releaseId?: string;
+  trackId?: string;
+  parentReleaseTitle?: string;
+  trackCount?: number;
+  releaseType?: ShowbizMusicReleaseType;
+  featuringArtist?: string;
+  coverAvatarData?: string;
+  coverThumbData?: string;
+  coverDescription?: string;
+  coverMeta?: ShowbizVisualImageMeta;
 }> {
   const candidates: Array<{
     key: string;
+    targetScope: 'songs' | 'albums';
     artist: string;
     title: string;
     contactId?: string;
@@ -449,26 +467,129 @@ function buildStoryChartCandidates(
     dailyStreams: number;
     isMc?: boolean;
     storyNote: string;
+    releaseId?: string;
+    trackId?: string;
+    parentReleaseTitle?: string;
+    trackCount?: number;
+    releaseType?: ShowbizMusicReleaseType;
+    featuringArtist?: string;
+    coverAvatarData?: string;
+    coverThumbData?: string;
+    coverDescription?: string;
+    coverMeta?: ShowbizVisualImageMeta;
   }> = [];
 
-  // Chỉ đưa bài nhạc thật của Main vào ứng viên nếu đạt mốc stream ngày thực tế (>= 350.000/ngày)
   for (const rel of phone.musicReleases || []) {
+    const isProject = isMultiTrackProjectRelease(rel);
+
+    if (isProject) {
+      const tracks = ensureReleasePerTrackStats(rel);
+      const projLabel = getMusicReleaseProjectLabel(rel.releaseType);
+      const trackCount = Math.max(tracks.length, 1);
+
+      // 1) Bản Mixtape / Album / EP đi vào BXH Album / Mixtape riêng (KHÔNG gom cục vào BXH ca khúc!)
+      const summedDaily =
+        tracks.length > 0
+          ? tracks.reduce((s, tr) => s + (tr.spotifyDailyStreams || 0), 0)
+          : Math.round(
+              rel.spotifyDailyStreams ||
+                (rel.spotifyStreams || rel.viewsCount || 0) * 0.14,
+            );
+      const projectDaily = Math.max(
+        Math.round(rel.spotifyDailyStreams || 0),
+        Math.round(summedDaily),
+      );
+      const hasStoryAlbumRank =
+        typeof rel.albumChartCurrentRank === 'number' && rel.albumChartCurrentRank >= 1;
+      if (projectDaily >= 120_000 || hasStoryAlbumRank) {
+        const effectiveDaily = Math.max(projectDaily, hasStoryAlbumRank ? 280_000 : 0);
+        const score = Math.min(
+          98,
+          Math.max(40, Math.round(38 + Math.log10(Math.max(effectiveDaily, 120_000) / 110_000) * 32)),
+        );
+        candidates.push({
+          key: `mc_album_${rel.id}`,
+          targetScope: 'albums',
+          artist: rel.artistName,
+          title: rel.title,
+          score,
+          dailyStreams: effectiveDaily,
+          isMc: true,
+          releaseId: rel.id,
+          trackCount,
+          releaseType: rel.releaseType,
+          featuringArtist: rel.featuringArtist,
+          coverAvatarData: rel.coverAvatarData,
+          coverThumbData: rel.coverThumbData,
+          coverDescription: rel.coverDescription,
+          coverMeta: rel.coverMeta,
+          storyNote: `${projLabel} (${trackCount} bài) · ${formatCompactCountDot(effectiveDaily)} stream/ngày`,
+        });
+      }
+
+      // 2) Từng bài (track) bên trong Mixtape / Album / EP tranh hạng ĐỘC LẬP trên BXH Ca khúc
+      for (const tr of tracks) {
+        const trackDaily = Math.max(
+          0,
+          Math.round(
+            tr.spotifyDailyStreams ||
+              (tr.spotifyStreams ? tr.spotifyStreams * 0.14 : 0),
+          ),
+        );
+        if (trackDaily >= 150_000) {
+          const score = Math.min(
+            98,
+            Math.max(38, Math.round(36 + Math.log10(trackDaily / 180_000) * 33)),
+          );
+          candidates.push({
+            key: `mc_rel_${rel.id}_tr_${tr.id}`,
+            targetScope: 'songs',
+            artist: rel.artistName,
+            title: tr.title,
+            score,
+            dailyStreams: trackDaily,
+            isMc: true,
+            releaseId: rel.id,
+            trackId: tr.id,
+            parentReleaseTitle: rel.title,
+            releaseType: rel.releaseType,
+            featuringArtist: tr.featuredArtist || rel.featuringArtist,
+            coverAvatarData: rel.coverAvatarData,
+            coverThumbData: rel.coverThumbData,
+            coverDescription: rel.coverDescription,
+            coverMeta: rel.coverMeta,
+            storyNote: `Track #${tr.trackNumber} từ ${projLabel} "${rel.title}" · ${formatCompactCountDot(trackDaily)} stream/ngày`,
+          });
+        }
+      }
+      continue;
+    }
+
+    // Single / MV / Demo / Live -> vào BXH Ca khúc nếu đạt mốc stream ngày thực tế
     const daily =
       typeof rel.spotifyDailyStreams === 'number' && rel.spotifyDailyStreams > 0
         ? rel.spotifyDailyStreams
         : Math.round((rel.spotifyStreams || rel.viewsCount || 0) * 0.14);
-    if (daily >= 350_000) {
+    if (daily >= 200_000) {
       const score = Math.min(
         98,
-        Math.max(38, Math.round(36 + Math.log10(daily / 250_000) * 34)),
+        Math.max(38, Math.round(36 + Math.log10(daily / 220_000) * 34)),
       );
       candidates.push({
         key: `mc_rel_${rel.id}`,
+        targetScope: 'songs',
         artist: rel.artistName,
         title: rel.title,
         score,
         dailyStreams: daily,
         isMc: true,
+        releaseId: rel.id,
+        releaseType: rel.releaseType,
+        featuringArtist: rel.featuringArtist,
+        coverAvatarData: rel.coverAvatarData,
+        coverThumbData: rel.coverThumbData,
+        coverDescription: rel.coverDescription,
+        coverMeta: rel.coverMeta,
         storyNote: `Đạt ${formatCompactCountDot(daily)} stream/ngày thực tế`,
       });
     }
@@ -495,6 +616,7 @@ function buildStoryChartCandidates(
     );
     candidates.push({
       key: `story_npc_${c.id}`,
+      targetScope: 'songs',
       artist: c.name,
       title,
       contactId: c.id,
@@ -515,32 +637,89 @@ function buildInitialChartBoard(
 ): ShowbizMusicChartEntry[] {
   const region = resolveShowbizRegion(state, phone);
   const meta = getShowbizRegionMeta(region);
+  const clockStamp = getStoryClockStamp(state.memory?.storyClock);
+  const turnCount = (state.turns || []).length;
+  const initialCycleLabel = `${clockStamp.dateLabel} · Chu kỳ #${Math.max(1, turnCount || 1)}`;
   const base100 = buildRegionMusicChartTop100(board, region);
-  const cutoffDaily =
-    board === 'billboard'
-      ? meta.spotifyGlobal100CutoffDaily * 0.55
-      : meta.spotifyRegional100CutoffDaily;
+  const isAlbumsBoard = board === 'albums';
+  const isDailyBillboard = board === 'billboard_daily';
+  const cutoffDaily = isAlbumsBoard
+    ? Math.max(120_000, Math.round(meta.spotifyRegional100CutoffDaily * 0.9))
+    : isDailyBillboard
+      ? meta.spotifyGlobal100CutoffDaily * 0.45
+      : board === 'billboard'
+        ? meta.spotifyGlobal100CutoffDaily * 0.55
+        : meta.spotifyRegional100CutoffDaily;
 
   const qualifiedStory = storyCandidates
+    .filter((sc) =>
+      isAlbumsBoard ? sc.targetScope === 'albums' : sc.targetScope === 'songs',
+    )
     .filter((sc) => sc.dailyStreams >= cutoffDaily)
-    .map((sc, idx) => ({
-      id: `${board}_${sc.key}`,
-      board,
-      rank: 100,
-      prevRank: 100,
-      peakRank: 100,
-      weeksOnChart: 1 + (idx % 3),
-      title: sc.title,
-      artist: sc.artist,
-      isStoryArtist: true,
-      ...(sc.contactId ? { contactId: sc.contactId } : {}),
-      streamsLabel:
-        board === 'billboard'
-          ? `${formatCompactCountDot(sc.dailyStreams * 7)} streams`
-          : `${formatCompactCountDot(sc.dailyStreams)}/ngày`,
-      trendScore: sc.score,
-      storyNote: sc.storyNote,
-    }));
+    .map((sc, idx) => {
+      const weeklyUnits = Math.max(
+        6_000,
+        Math.round((sc.dailyStreams * 7) / 1_250),
+      );
+      const dailyStreams = Math.max(85_000, Math.round(sc.dailyStreams));
+      const hPrev = stableHash(`init_daily_${sc.key}_${turnCount}`);
+      const initDeltaPct = (((hPrev % 150) - 45) / 1000); // -4.5% .. +10.5%
+      const prevDailyStreams = Math.max(
+        60_000,
+        Math.round(dailyStreams / (1 + initDeltaPct)),
+      );
+      const streamDelta = dailyStreams - prevDailyStreams;
+      const streamDeltaPct =
+        prevDailyStreams > 0
+          ? Number(((streamDelta / prevDailyStreams) * 100).toFixed(1))
+          : 0;
+      return {
+        id: `${board}_${sc.key}`,
+        board,
+        rank: 100,
+        prevRank: 100,
+        peakRank: 100,
+        weeksOnChart: 1 + (idx % 3),
+        daysOnChart: 1 + (idx % 7),
+        title: sc.title,
+        artist: sc.artist,
+        isStoryArtist: true,
+        ...(sc.contactId ? { contactId: sc.contactId } : {}),
+        ...(sc.releaseId ? { releaseId: sc.releaseId } : {}),
+        ...(sc.trackId ? { trackId: sc.trackId } : {}),
+        ...(sc.parentReleaseTitle ? { parentReleaseTitle: sc.parentReleaseTitle } : {}),
+        ...(sc.trackCount ? { trackCount: sc.trackCount } : {}),
+        ...(sc.releaseType ? { releaseType: sc.releaseType } : {}),
+        ...(sc.featuringArtist ? { featuringArtist: sc.featuringArtist } : {}),
+        ...(sc.coverAvatarData ? { coverAvatarData: sc.coverAvatarData } : {}),
+        ...(sc.coverThumbData ? { coverThumbData: sc.coverThumbData } : {}),
+        ...(sc.coverDescription ? { coverDescription: sc.coverDescription } : {}),
+        ...(sc.coverMeta ? { coverMeta: sc.coverMeta } : {}),
+        dailyStreams,
+        ...(isDailyBillboard
+          ? {
+              prevDailyStreams,
+              streamDelta,
+              streamDeltaPct,
+              streamHistory: [
+                Math.max(55_000, Math.round(prevDailyStreams * 0.92)),
+                prevDailyStreams,
+                dailyStreams,
+              ],
+              lastCycleLabel: initialCycleLabel,
+            }
+          : {}),
+        streamsLabel: isAlbumsBoard
+          ? `${formatCompactCountDot(weeklyUnits)} units · ${sc.trackCount || 3} bài`
+          : isDailyBillboard
+            ? `${formatCompactCountDot(dailyStreams)}/ngày`
+            : board === 'billboard'
+              ? `${formatCompactCountDot(dailyStreams * 7)} streams`
+              : `${formatCompactCountDot(dailyStreams)}/ngày`,
+        trendScore: sc.score,
+        storyNote: sc.storyNote,
+      };
+    });
 
   const seen = new Set<string>();
   const combined = [...qualifiedStory, ...base100].filter((item) => {
@@ -550,7 +729,11 @@ function buildInitialChartBoard(
     return true;
   });
 
-  combined.sort((a, b) => b.trendScore - a.trendScore);
+  if (isDailyBillboard) {
+    combined.sort((a, b) => (b.dailyStreams || 0) - (a.dailyStreams || 0));
+  } else {
+    combined.sort((a, b) => b.trendScore - a.trendScore);
+  }
 
   return combined.slice(0, 100).map((item, idx) => {
     const rank = idx + 1;
@@ -562,6 +745,9 @@ function buildInitialChartBoard(
       rank,
       prevRank,
       peakRank: Math.min(item.peakRank || rank, rank),
+      ...(isDailyBillboard && !item.lastCycleLabel
+        ? { lastCycleLabel: initialCycleLabel }
+        : {}),
     };
   });
 }
@@ -1102,9 +1288,20 @@ export function createInitialShowbizEconomyState(
   );
   const companyName = companyDetection.detectedCompanyName || defaultMeta.companyName;
   const ticker = makeCompanyTicker(companyName).ticker;
+  const clockStamp = getStoryClockStamp(state.memory?.storyClock);
+  const initTurnCount = (state.turns || []).length;
+  const initDailyCycleKey = `${clockStamp.dayKey}::t${initTurnCount}`;
+  const initDailyCycleLabel = `${clockStamp.dateLabel} · Chu kỳ #1`;
   const storyCandidates = buildStoryChartCandidates(state, phone);
   const billboard = buildInitialChartBoard('billboard', state, phone, storyCandidates);
+  const billboardDaily = buildInitialChartBoard(
+    'billboard_daily',
+    state,
+    phone,
+    storyCandidates,
+  );
   const melon = buildInitialChartBoard('melon', state, phone, storyCandidates);
+  const albums = buildInitialChartBoard('albums', state, phone, storyCandidates);
 
   const initialBrandPrice = companyDetection.founded
     ? computeInitialBrandSharePriceUsd(state, phone, companyName)
@@ -1213,7 +1410,12 @@ export function createInitialShowbizEconomyState(
 
   return {
     billboard,
+    billboardDaily,
+    lastDailyBillboardCycleKey: initDailyCycleKey,
+    lastDailyBillboardCycleLabel: initDailyCycleLabel,
+    dailyBillboardCycleCount: 1,
     melon,
+    albums,
     marketAssets,
     holdings: [],
     personalBalanceUsd: initialPersonalBalance,
@@ -1257,7 +1459,11 @@ export function ensureShowbizEconomyState(
   const existing = phone.economy;
   const region = resolveShowbizRegion(state, phone);
   const existingBillboard = Array.isArray(existing?.billboard) ? existing.billboard : [];
+  const existingBillboardDaily = Array.isArray(existing?.billboardDaily)
+    ? existing.billboardDaily
+    : [];
   const existingMelon = Array.isArray(existing?.melon) ? existing.melon : [];
+  const existingAlbums = Array.isArray(existing?.albums) ? existing.albums : [];
   const existingMarketAssets = Array.isArray(existing?.marketAssets)
     ? existing.marketAssets
     : [];
@@ -1345,9 +1551,30 @@ export function ensureShowbizEconomyState(
       billboard: needsChartRestructure(existingBillboard)
         ? buildRegionMusicChartTop100('billboard', region)
         : existingBillboard,
+      billboardDaily:
+        existingBillboardDaily.length >= 80 &&
+        existingBillboardDaily.some((e) => e?.id?.includes(`_${region}_`)) &&
+        existingBillboardDaily.some((e) => typeof e.dailyStreams === 'number' && e.dailyStreams > 0)
+          ? existingBillboardDaily
+          : buildInitialChartBoard(
+              'billboard_daily',
+              state,
+              phone,
+              buildStoryChartCandidates(state, phone),
+            ),
       melon: needsChartRestructure(existingMelon)
         ? buildRegionMusicChartTop100('melon', region)
         : existingMelon,
+      albums:
+        existingAlbums.length >= 60 &&
+        existingAlbums.some((e) => e?.id?.includes(`_${region}_`))
+          ? existingAlbums
+          : buildInitialChartBoard(
+              'albums',
+              state,
+              phone,
+              buildStoryChartCandidates(state, phone),
+            ),
       marketAssets: reconciledMarketAssets,
       holdings: existingHoldings,
       transactions: existingTransactions,
@@ -1385,7 +1612,12 @@ export function ensureShowbizEconomyState(
     ...fresh,
     ...existing,
     billboard: existingBillboard.length > 0 ? existingBillboard : fresh.billboard,
+    billboardDaily:
+      existingBillboardDaily.length > 0
+        ? existingBillboardDaily
+        : fresh.billboardDaily,
     melon: existingMelon.length > 0 ? existingMelon : fresh.melon,
+    albums: existingAlbums.length > 0 ? existingAlbums : fresh.albums,
     marketAssets:
       existingMarketAssets.length > 0 ? existingMarketAssets : fresh.marketAssets,
     holdings: existingHoldings,
@@ -2982,13 +3214,27 @@ export function refreshShowbizChartsAndMarket(
   const region = resolveShowbizRegion(state, phone);
   const regionMeta = getShowbizRegionMeta(region);
 
+  const multiTrackProjectTitleKeys = new Set<string>(
+    (phone.musicReleases || [])
+      .filter((r) => isMultiTrackProjectRelease(r))
+      .map((r) => r.title.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const multiTrackProjectIds = new Set<string>(
+    (phone.musicReleases || [])
+      .filter((r) => isMultiTrackProjectRelease(r))
+      .map((r) => r.id),
+  );
+
   const updateBoard = (
     board: ShowbizMusicChartBoard,
     current: ShowbizMusicChartEntry[],
   ): ShowbizMusicChartEntry[] => {
     const seed100 = buildRegionMusicChartTop100(board, region);
-    const cutoffDaily =
-      board === 'billboard'
+    const isAlbumsBoard = board === 'albums';
+    const cutoffDaily = isAlbumsBoard
+      ? Math.max(120_000, Math.round(regionMeta.spotifyRegional100CutoffDaily * 0.9))
+      : board === 'billboard'
         ? regionMeta.spotifyGlobal100CutoffDaily * 0.55
         : regionMeta.spotifyRegional100CutoffDaily;
 
@@ -3013,19 +3259,52 @@ export function refreshShowbizChartsAndMarket(
       ) {
         continue;
       }
+      // Xóa mọi mục cũ bị gom cục (tên Mixtape / Album / EP nhiều bài lọt vào BXH Ca khúc)
+      if (
+        !isAlbumsBoard &&
+        !entry.trackId &&
+        entry.isStoryArtist &&
+        ((entry.releaseId && multiTrackProjectIds.has(entry.releaseId)) ||
+          multiTrackProjectTitleKeys.has(entry.title.trim().toLowerCase()))
+      ) {
+        continue;
+      }
       byId.set(entry.id, { ...entry });
     }
 
-    // Chỉ gộp nghệ sĩ/bài hát trong save nếu thực sự đạt ngưỡng stream của bảng & hợp khu vực (chống ưu tiên Main)
+    // Chỉ gộp ứng viên đúng loại bảng: bài lẻ -> BXH Ca khúc; Mixtape/Album/EP -> BXH Album / Mixtape
     for (const sc of storyCandidates) {
+      if (isAlbumsBoard ? sc.targetScope !== 'albums' : sc.targetScope !== 'songs') {
+        continue;
+      }
       if (sc.dailyStreams < cutoffDaily) continue;
       if (isForeignCreatorForRegion(`${sc.artist} ${sc.title}`, region)) continue;
       const id = `${board}_${sc.key}`;
+      const weeklyUnits = Math.max(
+        6_000,
+        Math.round((sc.dailyStreams * 7) / 1_250),
+      );
+      const nextStreamsLabel = isAlbumsBoard
+        ? `${formatCompactCountDot(weeklyUnits)} units · ${sc.trackCount || 3} bài`
+        : board === 'billboard'
+          ? `${formatCompactCountDot(sc.dailyStreams * 7)} streams`
+          : `${formatCompactCountDot(sc.dailyStreams)}/ngày`;
       const existing = byId.get(id);
       if (existing) {
         existing.artist = sc.artist;
         existing.storyNote = sc.storyNote;
+        existing.streamsLabel = nextStreamsLabel;
         existing.trendScore = Math.round(existing.trendScore * 0.55 + sc.score * 0.45);
+        if (sc.releaseId) existing.releaseId = sc.releaseId;
+        if (sc.trackId) existing.trackId = sc.trackId;
+        if (sc.parentReleaseTitle) existing.parentReleaseTitle = sc.parentReleaseTitle;
+        if (sc.trackCount) existing.trackCount = sc.trackCount;
+        if (sc.releaseType) existing.releaseType = sc.releaseType;
+        if (sc.featuringArtist) existing.featuringArtist = sc.featuringArtist;
+        if (sc.coverAvatarData) existing.coverAvatarData = sc.coverAvatarData;
+        if (sc.coverThumbData) existing.coverThumbData = sc.coverThumbData;
+        if (sc.coverDescription) existing.coverDescription = sc.coverDescription;
+        if (sc.coverMeta) existing.coverMeta = sc.coverMeta;
       } else {
         byId.set(id, {
           id,
@@ -3038,10 +3317,17 @@ export function refreshShowbizChartsAndMarket(
           artist: sc.artist,
           isStoryArtist: true,
           ...(sc.contactId ? { contactId: sc.contactId } : {}),
-          streamsLabel:
-            board === 'billboard'
-              ? `${formatCompactCountDot(sc.dailyStreams * 7)} streams`
-              : `${formatCompactCountDot(sc.dailyStreams)}/ngày`,
+          ...(sc.releaseId ? { releaseId: sc.releaseId } : {}),
+          ...(sc.trackId ? { trackId: sc.trackId } : {}),
+          ...(sc.parentReleaseTitle ? { parentReleaseTitle: sc.parentReleaseTitle } : {}),
+          ...(sc.trackCount ? { trackCount: sc.trackCount } : {}),
+          ...(sc.releaseType ? { releaseType: sc.releaseType } : {}),
+          ...(sc.featuringArtist ? { featuringArtist: sc.featuringArtist } : {}),
+          ...(sc.coverAvatarData ? { coverAvatarData: sc.coverAvatarData } : {}),
+          ...(sc.coverThumbData ? { coverThumbData: sc.coverThumbData } : {}),
+          ...(sc.coverDescription ? { coverDescription: sc.coverDescription } : {}),
+          ...(sc.coverMeta ? { coverMeta: sc.coverMeta } : {}),
+          streamsLabel: nextStreamsLabel,
           trendScore: sc.score,
           storyNote: sc.storyNote,
         });
@@ -3076,10 +3362,236 @@ export function refreshShowbizChartsAndMarket(
     });
   };
 
+  const clockStamp = getStoryClockStamp(state.memory?.storyClock);
+  const currentCycleKey = `${clockStamp.dayKey}::t${signal.turnCount}`;
+  const prevCycleKey = base.lastDailyBillboardCycleKey || '';
+  const prevDayKey = prevCycleKey.split('::')[0] || '';
+  const didDayAdvance = Boolean(prevDayKey && prevDayKey !== clockStamp.dayKey);
+  const nextDailyCycleCount = Math.max(1, (base.dailyBillboardCycleCount || 1) + 1);
+  const nextDailyCycleLabel = `${clockStamp.dateLabel} · Chu kỳ #${nextDailyCycleCount}`;
+  const beefFameBoost = computeActiveBeefFameMultiplier(phone);
+
+  const updateDailyBillboardBoard = (
+    current: ShowbizMusicChartEntry[],
+  ): ShowbizMusicChartEntry[] => {
+    const seed100 = buildRegionMusicChartTop100('billboard_daily', region);
+    const cutoffDaily = regionMeta.spotifyGlobal100CutoffDaily * 0.45;
+    const hasForeign = current.some(
+      (e) =>
+        !e.isStoryArtist &&
+        isForeignCreatorForRegion(`${e.artist} ${e.title}`, region),
+    );
+    const baseEntries =
+      !hasForeign &&
+      current.length >= 90 &&
+      current.some((e) => e.id.includes(`_${region}_`)) &&
+      current.some((e) => typeof e.dailyStreams === 'number' && e.dailyStreams > 0)
+        ? current
+        : seed100;
+
+    const byId = new Map<string, ShowbizMusicChartEntry>();
+    for (const entry of baseEntries) {
+      if (
+        !entry.isStoryArtist &&
+        isForeignCreatorForRegion(`${entry.artist} ${entry.title}`, region)
+      ) {
+        continue;
+      }
+      // Không bao giờ gom cục Mixtape/Album/EP nhiều bài vào Billboard Ngày
+      if (
+        !entry.trackId &&
+        entry.isStoryArtist &&
+        ((entry.releaseId && multiTrackProjectIds.has(entry.releaseId)) ||
+          multiTrackProjectTitleKeys.has(entry.title.trim().toLowerCase()))
+      ) {
+        continue;
+      }
+      byId.set(entry.id, { ...entry });
+    }
+
+    // Ghép các bài hát đơn lẻ / từng track tách từ Mixtape/Album của Main & nghệ sĩ trong truyện
+    const storyCandidateMap = new Map<string, (typeof storyCandidates)[number]>();
+    for (const sc of storyCandidates) {
+      if (sc.targetScope !== 'songs') continue;
+      if (sc.dailyStreams < cutoffDaily) continue;
+      if (isForeignCreatorForRegion(`${sc.artist} ${sc.title}`, region)) continue;
+      const id = `billboard_daily_${sc.key}`;
+      storyCandidateMap.set(id, sc);
+      const existing = byId.get(id);
+      if (existing) {
+        existing.artist = sc.artist;
+        existing.storyNote = sc.storyNote;
+        if (sc.releaseId) existing.releaseId = sc.releaseId;
+        if (sc.trackId) existing.trackId = sc.trackId;
+        if (sc.parentReleaseTitle) existing.parentReleaseTitle = sc.parentReleaseTitle;
+        if (sc.releaseType) existing.releaseType = sc.releaseType;
+        if (sc.featuringArtist) existing.featuringArtist = sc.featuringArtist;
+        if (sc.coverAvatarData) existing.coverAvatarData = sc.coverAvatarData;
+        if (sc.coverThumbData) existing.coverThumbData = sc.coverThumbData;
+        if (sc.coverDescription) existing.coverDescription = sc.coverDescription;
+        if (sc.coverMeta) existing.coverMeta = sc.coverMeta;
+      } else {
+        const initDaily = Math.max(90_000, Math.round(sc.dailyStreams));
+        const initPrev = Math.max(70_000, Math.round(initDaily * 0.91));
+        byId.set(id, {
+          id,
+          board: 'billboard_daily',
+          rank: 100,
+          prevRank: 100,
+          peakRank: 100,
+          weeksOnChart: 1,
+          daysOnChart: 1,
+          title: sc.title,
+          artist: sc.artist,
+          isStoryArtist: true,
+          ...(sc.contactId ? { contactId: sc.contactId } : {}),
+          ...(sc.releaseId ? { releaseId: sc.releaseId } : {}),
+          ...(sc.trackId ? { trackId: sc.trackId } : {}),
+          ...(sc.parentReleaseTitle ? { parentReleaseTitle: sc.parentReleaseTitle } : {}),
+          ...(sc.releaseType ? { releaseType: sc.releaseType } : {}),
+          ...(sc.featuringArtist ? { featuringArtist: sc.featuringArtist } : {}),
+          ...(sc.coverAvatarData ? { coverAvatarData: sc.coverAvatarData } : {}),
+          ...(sc.coverThumbData ? { coverThumbData: sc.coverThumbData } : {}),
+          ...(sc.coverDescription ? { coverDescription: sc.coverDescription } : {}),
+          ...(sc.coverMeta ? { coverMeta: sc.coverMeta } : {}),
+          dailyStreams: initPrev,
+          prevDailyStreams: initPrev,
+          streamDelta: 0,
+          streamDeltaPct: 0,
+          streamHistory: [initPrev],
+          streamsLabel: `${formatCompactCountDot(initDaily)}/ngày`,
+          trendScore: sc.score,
+          storyNote: sc.storyNote,
+        });
+      }
+    }
+
+    // Tính biến động stream tăng/giảm chính xác cho từng bài theo chu kỳ truyện hiện tại
+    const cycleEntropy = `${currentCycleKey}::c${nextDailyCycleCount}::${now % 10_000}`;
+    const updated = Array.from(byId.values()).map((entry, idx) => {
+      const fallbackDaily = Math.max(
+        110_000,
+        Math.round((105 - Math.min(100, entry.rank || 50)) * 38_000),
+      );
+      const prevDaily =
+        typeof entry.dailyStreams === 'number' && entry.dailyStreams > 0
+          ? Math.round(entry.dailyStreams)
+          : fallbackDaily;
+
+      const sc = storyCandidateMap.get(entry.id);
+      const h = stableHash(`${entry.id}_${cycleEntropy}_${idx}`);
+      // Biến động hữu cơ từng chu kỳ: từ -9.2% tới +10.8% tùy hạng & đà giữ nhiệt
+      const organicPct = (((h % 201) - 92) / 1000);
+      // Các bài Top 15 có biên độ ổn định hơn một chút; bài ngoài Top 30 dao động mạnh hơn
+      const tierVolatility = entry.rank <= 15 ? 0.68 : entry.rank <= 40 ? 0.88 : 1.08;
+      let pctMove = organicPct * tierVolatility;
+
+      // Hiệu ứng cuối tuần / giờ vàng trong đồng hồ truyện
+      const storyHour = state.memory?.storyClock?.hour ?? signal.hour;
+      if (storyHour >= 19 || storyHour <= 1) {
+        pctMove += 0.012;
+      }
+
+      let nextDaily: number;
+      if (entry.isStoryArtist) {
+        // Nhịp truyện trực tiếp tác động mạnh tới lượt stream ngày của Main & nghệ sĩ trong save
+        const storyImpulse = sentiment.showbizBoost * 1.45; // dương khi bùng nổ/concert/viral, âm khi scandal
+        const beefBoostPct =
+          beefFameBoost.activeCount > 0
+            ? Math.min(0.14, (beefFameBoost.multiplier - 1) * 0.22)
+            : 0;
+        const candidateAnchor = sc
+          ? Math.max(90_000, Math.round(sc.dailyStreams))
+          : prevDaily;
+        // Kéo nhẹ về mốc thực tế của track trong musicReleases + cộng hưởng biến động chu kỳ truyện
+        const blendedBase = Math.round(prevDaily * 0.65 + candidateAnchor * 0.35);
+        const totalPct = Math.max(
+          -0.22,
+          Math.min(0.32, pctMove + storyImpulse + beefBoostPct),
+        );
+        nextDaily = Math.max(80_000, Math.round(blendedBase * (1 + totalPct)));
+      } else {
+        // Nghệ sĩ thị trường: dao động tự nhiên kèm điều chỉnh nhẹ về đường trung bình để tránh trôi vô hạn
+        const clampedPct = Math.max(-0.14, Math.min(0.16, pctMove));
+        nextDaily = Math.max(80_000, Math.round(prevDaily * (1 + clampedPct)));
+      }
+
+      // Đảm bảo không bao giờ bị "chỉ số tĩnh" (đóng băng đúng 0) khi chuyển chu kỳ mới
+      if (nextDaily === prevDaily) {
+        const nudge = Math.max(850, Math.round(prevDaily * 0.004));
+        nextDaily = h % 2 === 0 ? prevDaily + nudge : Math.max(80_000, prevDaily - nudge);
+      }
+
+      const streamDelta = nextDaily - prevDaily;
+      const streamDeltaPct =
+        prevDaily > 0
+          ? Number(((streamDelta / prevDaily) * 100).toFixed(1))
+          : 0;
+      const prevHistory =
+        Array.isArray(entry.streamHistory) && entry.streamHistory.length > 0
+          ? entry.streamHistory
+          : [prevDaily];
+      const nextHistory = [...prevHistory.slice(-7), nextDaily];
+      const nextDays = Math.max(
+        1,
+        (entry.daysOnChart || entry.weeksOnChart || 1) + (didDayAdvance ? 1 : 0),
+      );
+      const nextTrendScore = Math.max(
+        32,
+        Math.min(100, Math.round(45 + Math.log10(Math.max(100_000, nextDaily) / 50_000) * 26)),
+      );
+
+      let nextStoryNote = entry.storyNote;
+      if (entry.isStoryArtist) {
+        if (streamDeltaPct >= 8) {
+          nextStoryNote = `Bứt phá +${streamDeltaPct}% (${formatCompactCountDot(streamDelta)} stream) theo đà truyện ${clockStamp.dateStr}`;
+        } else if (streamDeltaPct <= -6) {
+          nextStoryNote = `Hạ nhiệt ${streamDeltaPct}% trong chu kỳ ${clockStamp.dateStr}`;
+        } else if (sc?.storyNote) {
+          nextStoryNote = sc.storyNote;
+        }
+      }
+
+      return {
+        ...entry,
+        prevRank: entry.rank,
+        dailyStreams: nextDaily,
+        prevDailyStreams: prevDaily,
+        streamDelta,
+        streamDeltaPct,
+        streamHistory: nextHistory,
+        daysOnChart: nextDays,
+        lastCycleLabel: nextDailyCycleLabel,
+        streamsLabel: `${formatCompactCountDot(nextDaily)}/ngày`,
+        trendScore: nextTrendScore,
+        ...(nextStoryNote ? { storyNote: nextStoryNote } : {}),
+      };
+    });
+
+    updated.sort((a, b) => (b.dailyStreams || 0) - (a.dailyStreams || 0));
+
+    return updated.slice(0, 100).map((item, idx) => {
+      const rank = idx + 1;
+      return {
+        ...item,
+        rank,
+        peakRank: Math.min(item.peakRank || rank, rank),
+      };
+    });
+  };
+
   const nextBillboard =
     scope === 'market' ? base.billboard : updateBoard('billboard', base.billboard);
+  const nextBillboardDaily =
+    scope === 'market'
+      ? base.billboardDaily || []
+      : updateDailyBillboardBoard(base.billboardDaily || []);
   const nextMelon =
     scope === 'market' ? base.melon : updateBoard('melon', base.melon);
+  const nextAlbums =
+    scope === 'market'
+      ? base.albums || []
+      : updateBoard('albums', base.albums || []);
 
   // Tính sức bật thực tế cho cổ phiếu thương hiệu của Main từ BXH, danh tiếng & hợp đồng đã ký/hoàn thành
   const brandContracts = base.contracts || [];
@@ -3095,7 +3607,12 @@ export function refreshShowbizChartsAndMarket(
   );
   const mcProfileForStock = getShowbizMcProfile(state);
   const mcNameLower = mcProfileForStock.name.toLowerCase();
-  const bestChartRank = [...nextBillboard, ...nextMelon]
+  const bestChartRank = [
+    ...nextBillboard,
+    ...nextBillboardDaily,
+    ...nextMelon,
+    ...nextAlbums,
+  ]
     .filter(
       (e) =>
         e.isStoryArtist ||
@@ -3203,12 +3720,17 @@ export function refreshShowbizChartsAndMarket(
   return {
     ...base,
     billboard: nextBillboard,
+    billboardDaily: nextBillboardDaily,
     melon: nextMelon,
+    albums: nextAlbums,
     marketAssets: nextMarketAssets,
     ...(scope !== 'market'
       ? {
           lastChartRefreshAt: now,
           lastChartSummary: sentiment.summaryReason,
+          lastDailyBillboardCycleKey: currentCycleKey,
+          lastDailyBillboardCycleLabel: nextDailyCycleLabel,
+          dailyBillboardCycleCount: nextDailyCycleCount,
         }
       : {}),
     ...(scope !== 'charts'
@@ -3221,6 +3743,54 @@ export function refreshShowbizChartsAndMarket(
   };
 }
 
+/**
+ * Tự động cập nhật bảng Billboard Ngày mỗi khi chu kỳ truyện (lượt truyện hoặc ngày trong game)
+ * chuyển tiếp so với lần chốt gần nhất, đảm bảo số liệu tăng/giảm stream luôn động theo nhịp truyện.
+ */
+export function syncBillboardDailyByStoryCycle(
+  state: ArkState,
+  phone: ShowbizPhoneState,
+  options?: { forceCycle?: boolean },
+): { economy: ShowbizEconomyState; updated: boolean; cycleLabel: string } {
+  const base = ensureShowbizEconomyState(state, phone);
+  const clockStamp = getStoryClockStamp(state.memory?.storyClock);
+  const turnCount = (state.turns || []).length;
+  const currentCycleKey = `${clockStamp.dayKey}::t${turnCount}`;
+  const hasDailyBoard =
+    Array.isArray(base.billboardDaily) &&
+    base.billboardDaily.length >= 80 &&
+    base.billboardDaily.some(
+      (e) => typeof e.dailyStreams === 'number' && e.dailyStreams > 0,
+    );
+
+  if (
+    !options?.forceCycle &&
+    hasDailyBoard &&
+    base.lastDailyBillboardCycleKey === currentCycleKey
+  ) {
+    return {
+      economy: base,
+      updated: false,
+      cycleLabel:
+        base.lastDailyBillboardCycleLabel ||
+        `${clockStamp.dateLabel} · Chu kỳ #${base.dailyBillboardCycleCount || 1}`,
+    };
+  }
+
+  const refreshed = refreshShowbizChartsAndMarket(
+    state,
+    { ...phone, economy: base },
+    'charts',
+  );
+  return {
+    economy: refreshed,
+    updated: true,
+    cycleLabel:
+      refreshed.lastDailyBillboardCycleLabel ||
+      `${clockStamp.dateLabel} · Chu kỳ #${refreshed.dailyBillboardCycleCount || 1}`,
+  };
+}
+
 export function addTrackToShowbizChart(
   economy: ShowbizEconomyState,
   input: {
@@ -3228,13 +3798,29 @@ export function addTrackToShowbizChart(
     title: string;
     artist: string;
     storyNote?: string;
+    trackCount?: number;
+    releaseType?: ShowbizMusicReleaseType;
   },
 ): ShowbizEconomyState {
   const title = input.title.trim().slice(0, 84);
   const artist = input.artist.trim().slice(0, 64);
   if (!title || !artist) return economy;
   const now = Date.now();
-  const list = input.board === 'billboard' ? economy.billboard : economy.melon;
+  const isAlbumsBoard = input.board === 'albums';
+  const isDailyBillboard = input.board === 'billboard_daily';
+  const list =
+    input.board === 'billboard'
+      ? economy.billboard
+      : isDailyBillboard
+        ? economy.billboardDaily || []
+        : isAlbumsBoard
+          ? economy.albums || []
+          : economy.melon;
+
+  const customDailyStreams = 920_000;
+  const customPrevDaily = 780_000;
+  const customDelta = customDailyStreams - customPrevDaily;
+  const customDeltaPct = Number(((customDelta / customPrevDaily) * 100).toFixed(1));
 
   const entry: ShowbizMusicChartEntry = {
     id: `${input.board}_custom_${now}`,
@@ -3243,12 +3829,41 @@ export function addTrackToShowbizChart(
     prevRank: 100,
     peakRank: 100,
     weeksOnChart: 1,
+    daysOnChart: 1,
     title,
     artist,
     isStoryArtist: true,
-    streamsLabel: input.board === 'billboard' ? '6,4M streams' : '180K/ngày',
+    dailyStreams: customDailyStreams,
+    ...(isDailyBillboard
+      ? {
+          prevDailyStreams: customPrevDaily,
+          streamDelta: customDelta,
+          streamDeltaPct: customDeltaPct,
+          streamHistory: [customPrevDaily, customDailyStreams],
+          lastCycleLabel: economy.lastDailyBillboardCycleLabel,
+        }
+      : {}),
+    streamsLabel: isAlbumsBoard
+      ? `32K units · ${input.trackCount || 6} bài`
+      : isDailyBillboard
+        ? `${formatCompactCountDot(customDailyStreams)}/ngày`
+        : input.board === 'billboard'
+          ? '6,4M streams'
+          : '180K/ngày',
+    ...(isAlbumsBoard
+      ? {
+          trackCount: input.trackCount || 6,
+          releaseType: input.releaseType || 'mixtape',
+        }
+      : {}),
     trendScore: 48,
-    storyNote: input.storyNote?.trim() || 'Vừa đăng ký tranh hạng trên BXH 1–100',
+    storyNote:
+      input.storyNote?.trim() ||
+      (isAlbumsBoard
+        ? 'Vừa đăng ký tranh hạng trên BXH Album / Mixtape'
+        : isDailyBillboard
+          ? 'Vừa gia nhập BXH Billboard Ngày theo chu kỳ truyện'
+          : 'Vừa đăng ký tranh hạng trên BXH 1–100'),
   };
 
   const merged = [
@@ -3261,7 +3876,11 @@ export function addTrackToShowbizChart(
         ),
     ),
   ];
-  merged.sort((a, b) => b.trendScore - a.trendScore);
+  if (isDailyBillboard) {
+    merged.sort((a, b) => (b.dailyStreams || 0) - (a.dailyStreams || 0));
+  } else {
+    merged.sort((a, b) => b.trendScore - a.trendScore);
+  }
   const ranked = merged.slice(0, 100).map((item, idx) => ({
     ...item,
     rank: idx + 1,
@@ -3270,9 +3889,23 @@ export function addTrackToShowbizChart(
 
   return {
     ...economy,
-    ...(input.board === 'billboard' ? { billboard: ranked } : { melon: ranked }),
+    ...(input.board === 'billboard'
+      ? { billboard: ranked }
+      : isDailyBillboard
+        ? { billboardDaily: ranked }
+        : isAlbumsBoard
+          ? { albums: ranked }
+          : { melon: ranked }),
     lastChartRefreshAt: now,
-    lastChartSummary: `"${title}" — ${artist} vừa ra mắt trên ${input.board === 'billboard' ? 'Billboard Hot 100' : 'Melon Top 100'}.`,
+    lastChartSummary: `"${title}" — ${artist} vừa ra mắt trên ${
+      input.board === 'billboard'
+        ? 'Billboard Hot 100'
+        : isDailyBillboard
+          ? 'Billboard Ngày'
+          : isAlbumsBoard
+            ? 'BXH Album / Mixtape'
+            : 'Melon Top 100'
+    }.`,
   };
 }
 

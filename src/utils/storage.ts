@@ -5689,6 +5689,62 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
           ...(typeof e.featuringArtist === 'string' && e.featuringArtist.trim()
             ? { featuringArtist: e.featuringArtist.trim().slice(0, 80) }
             : {}),
+          ...(typeof e.releaseId === 'string' && e.releaseId.trim()
+            ? { releaseId: e.releaseId.trim().slice(0, 80) }
+            : {}),
+          ...(typeof e.trackId === 'string' && e.trackId.trim()
+            ? { trackId: e.trackId.trim().slice(0, 80) }
+            : {}),
+          ...(typeof e.parentReleaseTitle === 'string' &&
+          e.parentReleaseTitle.trim()
+            ? { parentReleaseTitle: e.parentReleaseTitle.trim().slice(0, 110) }
+            : {}),
+          ...(typeof e.trackCount === 'number' &&
+          Number.isFinite(e.trackCount) &&
+          e.trackCount >= 1
+            ? { trackCount: Math.min(60, Math.round(e.trackCount)) }
+            : {}),
+          ...(typeof e.releaseType === 'string' &&
+          ['single', 'mv', 'demo', 'live', 'ep', 'mixtape', 'album'].includes(
+            e.releaseType,
+          )
+            ? { releaseType: e.releaseType as ShowbizMusicReleaseType }
+            : {}),
+          ...(typeof e.dailyStreams === 'number' &&
+          Number.isFinite(e.dailyStreams) &&
+          e.dailyStreams >= 0
+            ? { dailyStreams: Math.round(e.dailyStreams) }
+            : {}),
+          ...(typeof e.prevDailyStreams === 'number' &&
+          Number.isFinite(e.prevDailyStreams) &&
+          e.prevDailyStreams >= 0
+            ? { prevDailyStreams: Math.round(e.prevDailyStreams) }
+            : {}),
+          ...(typeof e.streamDelta === 'number' &&
+          Number.isFinite(e.streamDelta)
+            ? { streamDelta: Math.round(e.streamDelta) }
+            : {}),
+          ...(typeof e.streamDeltaPct === 'number' &&
+          Number.isFinite(e.streamDeltaPct)
+            ? { streamDeltaPct: Number(e.streamDeltaPct.toFixed(1)) }
+            : {}),
+          ...(typeof e.daysOnChart === 'number' &&
+          Number.isFinite(e.daysOnChart) &&
+          e.daysOnChart >= 1
+            ? { daysOnChart: Math.round(e.daysOnChart) }
+            : {}),
+          ...(Array.isArray(e.streamHistory)
+            ? (() => {
+                const hist = e.streamHistory
+                  .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0)
+                  .map((n) => Math.round(n))
+                  .slice(-8);
+                return hist.length > 0 ? { streamHistory: hist } : {};
+              })()
+            : {}),
+          ...(typeof e.lastCycleLabel === 'string' && e.lastCycleLabel.trim()
+            ? { lastCycleLabel: e.lastCycleLabel.trim().slice(0, 80) }
+            : {}),
         };
       })
       .filter((x): x is ShowbizMusicChartEntry => Boolean(x))
@@ -5699,7 +5755,12 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
   if (rec.economy && typeof rec.economy === 'object') {
     const eco = rec.economy as Record<string, unknown>;
     const billboard = normalizeChartList(eco.billboard, 'billboard');
+    const billboardDaily = normalizeChartList(
+      eco.billboardDaily,
+      'billboard_daily',
+    );
     const melon = normalizeChartList(eco.melon, 'melon');
+    const albums = normalizeChartList(eco.albums, 'albums');
     const marketAssets: ShowbizMarketAsset[] = Array.isArray(eco.marketAssets)
       ? eco.marketAssets
           .map((item, idx): ShowbizMarketAsset | null => {
@@ -6916,7 +6977,9 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
 
     economy = {
       billboard,
+      ...(billboardDaily.length > 0 ? { billboardDaily } : {}),
       melon,
+      ...(albums.length > 0 ? { albums } : {}),
       marketAssets,
       holdings,
       personalBalanceUsd:
@@ -7339,6 +7402,29 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
       Number.isFinite(eco.lastChartRefreshAt)
         ? { lastChartRefreshAt: eco.lastChartRefreshAt }
         : {}),
+      ...(typeof eco.lastDailyBillboardCycleKey === 'string' &&
+      eco.lastDailyBillboardCycleKey.trim()
+        ? {
+            lastDailyBillboardCycleKey: eco.lastDailyBillboardCycleKey
+              .trim()
+              .slice(0, 64),
+          }
+        : {}),
+      ...(typeof eco.lastDailyBillboardCycleLabel === 'string' &&
+      eco.lastDailyBillboardCycleLabel.trim()
+        ? {
+            lastDailyBillboardCycleLabel: eco.lastDailyBillboardCycleLabel
+              .trim()
+              .slice(0, 80),
+          }
+        : {}),
+      ...(typeof eco.dailyBillboardCycleCount === 'number' &&
+      Number.isFinite(eco.dailyBillboardCycleCount) &&
+      eco.dailyBillboardCycleCount >= 1
+        ? {
+            dailyBillboardCycleCount: Math.round(eco.dailyBillboardCycleCount),
+          }
+        : {}),
       ...(typeof eco.lastStorySyncTurnCount === 'number' &&
       Number.isFinite(eco.lastStorySyncTurnCount)
         ? { lastStorySyncTurnCount: Math.max(0, Math.round(eco.lastStorySyncTurnCount)) }
@@ -7575,6 +7661,8 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
     'demo',
     'live',
     'ep',
+    'mixtape',
+    'album',
   ]);
   const VALID_FAN_TONES = new Set<string>([
     'fan',
@@ -7721,6 +7809,83 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                     tObj.lyricBarFocusText.trim()
                       ? { lyricBarFocusText: tObj.lyricBarFocusText.trim().slice(0, 600) }
                       : {}),
+                    ...(typeof tObj.spotifyStreams === 'number' &&
+                    Number.isFinite(tObj.spotifyStreams)
+                      ? { spotifyStreams: Math.max(0, Math.round(tObj.spotifyStreams)) }
+                      : {}),
+                    ...(typeof tObj.spotifyDailyStreams === 'number' &&
+                    Number.isFinite(tObj.spotifyDailyStreams)
+                      ? {
+                          spotifyDailyStreams: Math.max(
+                            0,
+                            Math.round(tObj.spotifyDailyStreams),
+                          ),
+                        }
+                      : {}),
+                    ...(typeof tObj.viewsCount === 'number' &&
+                    Number.isFinite(tObj.viewsCount)
+                      ? { viewsCount: Math.max(0, Math.round(tObj.viewsCount)) }
+                      : {}),
+                    ...(typeof tObj.spotifyGlobalRank === 'number' &&
+                    Number.isFinite(tObj.spotifyGlobalRank) &&
+                    tObj.spotifyGlobalRank >= 1
+                      ? {
+                          spotifyGlobalRank: Math.min(
+                            100,
+                            Math.round(tObj.spotifyGlobalRank),
+                          ),
+                        }
+                      : {}),
+                    ...(typeof tObj.spotifyRegionalRank === 'number' &&
+                    Number.isFinite(tObj.spotifyRegionalRank) &&
+                    tObj.spotifyRegionalRank >= 1
+                      ? {
+                          spotifyRegionalRank: Math.min(
+                            100,
+                            Math.round(tObj.spotifyRegionalRank),
+                          ),
+                        }
+                      : {}),
+                    ...(typeof tObj.spotifyPeakRank === 'number' &&
+                    Number.isFinite(tObj.spotifyPeakRank) &&
+                    tObj.spotifyPeakRank >= 1
+                      ? {
+                          spotifyPeakRank: Math.min(
+                            100,
+                            Math.round(tObj.spotifyPeakRank),
+                          ),
+                        }
+                      : {}),
+                    ...(typeof tObj.billboardCurrentRank === 'number' &&
+                    Number.isFinite(tObj.billboardCurrentRank) &&
+                    tObj.billboardCurrentRank >= 1
+                      ? {
+                          billboardCurrentRank: Math.min(
+                            100,
+                            Math.round(tObj.billboardCurrentRank),
+                          ),
+                        }
+                      : {}),
+                    ...(typeof tObj.billboardPeakRank === 'number' &&
+                    Number.isFinite(tObj.billboardPeakRank) &&
+                    tObj.billboardPeakRank >= 1
+                      ? {
+                          billboardPeakRank: Math.min(
+                            100,
+                            Math.round(tObj.billboardPeakRank),
+                          ),
+                        }
+                      : {}),
+                    ...(typeof tObj.melonCurrentRank === 'number' &&
+                    Number.isFinite(tObj.melonCurrentRank) &&
+                    tObj.melonCurrentRank >= 1
+                      ? {
+                          melonCurrentRank: Math.min(
+                            100,
+                            Math.round(tObj.melonCurrentRank),
+                          ),
+                        }
+                      : {}),
                   };
                 })
                 .filter((x): x is ShowbizReleaseTrackItem => Boolean(x))
@@ -7831,6 +7996,46 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             r.billboardPeakRank >= 1
               ? {
                   billboardPeakRank: Math.min(100, Math.round(r.billboardPeakRank)),
+                }
+              : {}),
+            ...(typeof r.albumChartCurrentRank === 'number' &&
+            Number.isFinite(r.albumChartCurrentRank) &&
+            r.albumChartCurrentRank >= 1
+              ? {
+                  albumChartCurrentRank: Math.min(
+                    100,
+                    Math.round(r.albumChartCurrentRank),
+                  ),
+                }
+              : {}),
+            ...(typeof r.albumChartPeakRank === 'number' &&
+            Number.isFinite(r.albumChartPeakRank) &&
+            r.albumChartPeakRank >= 1
+              ? {
+                  albumChartPeakRank: Math.min(
+                    100,
+                    Math.round(r.albumChartPeakRank),
+                  ),
+                }
+              : {}),
+            ...(typeof r.spotifyAlbumRank === 'number' &&
+            Number.isFinite(r.spotifyAlbumRank) &&
+            r.spotifyAlbumRank >= 1
+              ? {
+                  spotifyAlbumRank: Math.min(
+                    100,
+                    Math.round(r.spotifyAlbumRank),
+                  ),
+                }
+              : {}),
+            ...(typeof r.spotifyAlbumPeakRank === 'number' &&
+            Number.isFinite(r.spotifyAlbumPeakRank) &&
+            r.spotifyAlbumPeakRank >= 1
+              ? {
+                  spotifyAlbumPeakRank: Math.min(
+                    100,
+                    Math.round(r.spotifyAlbumPeakRank),
+                  ),
                 }
               : {}),
             ...(Array.isArray(r.syncedNewsMilestones)
@@ -8412,6 +8617,22 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
           ...(typeof e.featuringArtist === 'string' && e.featuringArtist.trim()
             ? { featuringArtist: e.featuringArtist.trim().slice(0, 80) }
             : {}),
+          ...(typeof e.trackId === 'string' && e.trackId.trim()
+            ? { trackId: e.trackId.trim().slice(0, 80) }
+            : {}),
+          ...(typeof e.parentReleaseTitle === 'string' &&
+          e.parentReleaseTitle.trim()
+            ? { parentReleaseTitle: e.parentReleaseTitle.trim().slice(0, 110) }
+            : {}),
+          ...(typeof e.trackCount === 'number' &&
+          Number.isFinite(e.trackCount) &&
+          e.trackCount >= 1
+            ? { trackCount: Math.min(60, Math.round(e.trackCount)) }
+            : {}),
+          ...(typeof e.releaseType === 'string' &&
+          VALID_RELEASE_TYPES.has(e.releaseType)
+            ? { releaseType: e.releaseType as ShowbizMusicReleaseType }
+            : {}),
         };
       })
       .filter((x): x is ShowbizSpotifyChartEntry => Boolean(x))
@@ -8431,17 +8652,20 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
     );
     const viral_50 = normalizeSpotifyBoard(sc.viral_50, 'viral_50', 50);
     const genre_100 = normalizeSpotifyBoard(sc.genre_100, 'genre_100', 100);
+    const albums_100 = normalizeSpotifyBoard(sc.albums_100, 'albums_100', 100);
     if (
       global_100.length > 0 ||
       regional_100.length > 0 ||
       viral_50.length > 0 ||
-      genre_100.length > 0
+      genre_100.length > 0 ||
+      albums_100.length > 0
     ) {
       spotifyCharts = {
         global_100,
         regional_100,
         viral_50,
         genre_100,
+        albums_100,
       };
     }
   }

@@ -56,7 +56,10 @@ import { useHorizontalDragScroll } from '../utils/useHorizontalDragScroll';
 import { useScrollActiveTabIntoView } from '../utils/useScrollActiveTabIntoView';
 import {
   buildRegionSpotifyCharts,
+  ensureReleasePerTrackStats,
+  getMusicReleaseProjectLabel,
   getShowbizRegionMeta,
+  isMultiTrackProjectRelease,
   resolveShowbizRegion,
 } from '../utils/showbizRegionEngine';
 import {
@@ -198,6 +201,12 @@ const SpotifyChartRow: React.FC<{
               ft. {entry.featuringArtist}
             </span>
           )}
+          {entry.board === 'albums_100' && (
+            <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-200 ring-1 ring-amber-400/30">
+              {getMusicReleaseProjectLabel(entry.releaseType || 'album')}
+              {entry.trackCount ? ` · ${entry.trackCount} bài` : ''}
+            </span>
+          )}
           {entry.isMcTrack && (
             <span className="shrink-0 rounded bg-emerald-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200">
               Bạn
@@ -208,6 +217,14 @@ const SpotifyChartRow: React.FC<{
           <span className="truncate font-medium text-zinc-200">
             {entry.artist}
           </span>
+          {entry.parentReleaseTitle && entry.board !== 'albums_100' && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate text-indigo-300/95">
+                Từ {getMusicReleaseProjectLabel(entry.releaseType)} &ldquo;{entry.parentReleaseTitle}&rdquo;
+              </span>
+            </>
+          )}
           {entry.genre && (
             <>
               <span aria-hidden="true">·</span>
@@ -381,6 +398,8 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
         existing.global_100.length >= 90 &&
         Array.isArray(existing.regional_100) &&
         existing.regional_100.length >= 90 &&
+        Array.isArray(existing.albums_100) &&
+        existing.albums_100.length >= 40 &&
         existing.regional_100[0]?.region === activeRegion
       ) {
         return existing;
@@ -391,11 +410,12 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
 
     const didPersistChartsRef = useRef<string>('');
     useEffect(() => {
-      const sig = `${activeRegion}_${phone.spotifyCharts?.regional_100?.length || 0}`;
+      const sig = `${activeRegion}_${phone.spotifyCharts?.regional_100?.length || 0}_${phone.spotifyCharts?.albums_100?.length || 0}`;
       if (didPersistChartsRef.current === sig) return;
       const needsSave =
         !phone.spotifyCharts ||
         (phone.spotifyCharts.global_100?.length || 0) < 90 ||
+        (phone.spotifyCharts.albums_100?.length || 0) < 40 ||
         phone.spotifyCharts.regional_100?.[0]?.region !== activeRegion;
       didPersistChartsRef.current = sig;
       if (!needsSave) return;
@@ -472,7 +492,7 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
       [phone.musicReleases],
     );
 
-    // Chuyển Catalog của Main (gồm cả từng track lẻ trong EP) thành track có thể kéo thả vào Playlist
+    // Chuyển Catalog của Main (gồm cả từng track lẻ trong Mixtape / Album / EP) thành track có thể kéo thả vào Playlist
     const catalogPickableTracks: ShowbizSpotifyPlaylistTrack[] = useMemo(() => {
       const list: ShowbizSpotifyPlaylistTrack[] = [];
       for (const rel of spotifyReleases) {
@@ -480,18 +500,18 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
           rel.spotifyDailyStreams ||
           Math.round((rel.spotifyStreams || Math.round(rel.viewsCount * 0.45)) * 0.14);
         if (rel.tracks && rel.tracks.length > 0) {
-          const perTrackDaily = Math.max(
-            1,
-            Math.round(baseDaily / Math.max(1, rel.tracks.length)),
-          );
-          for (const tr of rel.tracks) {
+          const tracksWithStats = ensureReleasePerTrackStats(rel);
+          const projLabel = getMusicReleaseProjectLabel(rel.releaseType);
+          for (const tr of tracksWithStats) {
             list.push({
               id: `cat_${rel.id}_t${tr.trackNumber}`,
               title: tr.title,
               artist: mc.name,
-              genre: `${rel.genre} · EP ${rel.title}`,
+              genre: `${tr.genre || rel.genre} · ${projLabel} ${rel.title}`,
               source: 'catalog',
-              dailyStreams: perTrackDaily,
+              dailyStreams:
+                tr.spotifyDailyStreams ||
+                Math.max(1, Math.round(baseDaily / Math.max(1, tracksWithStats.length))),
               releaseId: rel.id,
               coverAvatarData: rel.coverAvatarData,
               addedAt: rel.createdAt,
@@ -599,6 +619,9 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
       if (subTab === 'global_100') return regionMeta.spotifyGlobal100CutoffDaily;
       if (subTab === 'regional_100') return regionMeta.spotifyRegional100CutoffDaily;
       if (subTab === 'viral_50') return regionMeta.spotifyViral50CutoffDaily;
+      if (subTab === 'albums_100') {
+        return Math.max(120_000, Math.round(regionMeta.spotifyRegional100CutoffDaily * 0.9));
+      }
       return regionMeta.spotifyGenre100CutoffDaily;
     }, [subTab, regionMeta]);
 
@@ -636,6 +659,7 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
             regional_100: carryBoardCovers('regional_100'),
             viral_50: carryBoardCovers('viral_50'),
             genre_100: carryBoardCovers('genre_100'),
+            albums_100: carryBoardCovers('albums_100'),
           },
           lastSpotifyUpdatedAt: Date.now(),
         };
@@ -645,7 +669,7 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
       setMcSpotifyItunesMissedIds((prev) => (prev.size > 0 ? new Set() : prev));
       setSpotifyCoverRefreshNonce((n) => n + 1);
       onShowBanner?.(
-        `Đã làm mới Spotify Charts (${regionMeta.shortLabel}) & đang quét lại ảnh bìa iTunes cho các ca khúc chưa có bìa đĩa.`,
+        `Đã làm mới Spotify Charts & BXH Album/Mixtape (${regionMeta.shortLabel}) & đang quét lại ảnh bìa iTunes.`,
         'info',
       );
     };
@@ -659,7 +683,9 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
               ? `Spotify ${regionMeta.spotifyRegionalLabel}`
               : entry.board === 'viral_50'
                 ? 'Spotify Viral 50'
-                : 'Spotify Top 100 Thể loại';
+                : entry.board === 'albums_100'
+                  ? 'Spotify Top 100 Album / Mixtape'
+                  : 'Spotify Top 100 Thể loại';
         const matchedRel =
           (entry.releaseId
             ? (phone.musicReleases || []).find((r) => r.id === entry.releaseId)
@@ -669,17 +695,39 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
               normalizeCharacterKey(r.title) ===
               normalizeCharacterKey(entry.title),
           );
-        const featName = entry.featuringArtist || matchedRel?.featuringArtist;
+        const matchedTrack =
+          entry.trackId && matchedRel?.tracks
+            ? matchedRel.tracks.find((t) => t.id === entry.trackId)
+            : undefined;
+        const featName =
+          entry.featuringArtist ||
+          matchedTrack?.featuredArtist ||
+          matchedRel?.featuringArtist;
         const featText = featName ? ` (ft. ${featName})` : '';
         const coverText = matchedRel?.coverDescription
           ? `\n- Ảnh bìa chính thức: ${matchedRel.coverDescription} (KHÔNG tự bịa ảnh bìa khác).`
           : '';
-        const fullLyric = (matchedRel?.lyrics || '').trim();
+        const fullLyric = (matchedTrack?.lyrics || matchedRel?.lyrics || '').trim();
         const lyricText = fullLyric
           ? `\n- Toàn bộ lyric chính thức (NPC & người nghe thưởng thức trọn vẹn cả bài — không cắt 4 bar, phản hồi tự nhiên đa sắc thái):\n${fullLyric.slice(0, 6000)}`
           : '';
+        const isAlbumBoard = entry.board === 'albums_100';
+        const itemKindLabel = isAlbumBoard
+          ? `${getMusicReleaseProjectLabel(entry.releaseType || 'album')} (${entry.trackCount || matchedRel?.tracks?.length || 1} bài)`
+          : entry.parentReleaseTitle
+            ? `Ca khúc (trích từ ${getMusicReleaseProjectLabel(entry.releaseType)} "${entry.parentReleaseTitle}")`
+            : 'Ca khúc';
+        const trackBreakdown =
+          isAlbumBoard && matchedRel?.tracks && matchedRel.tracks.length > 0
+            ? `\n- Chỉ số từng bài (tách riêng, không gom cục):\n${ensureReleasePerTrackStats(matchedRel)
+                .map(
+                  (t) =>
+                    `  #${t.trackNumber} "${t.title}" — ${formatCompactCountDot(t.spotifyStreams || 0)} streams (${formatCompactCountDot(t.spotifyDailyStreams || 0)}/ngày)${t.billboardCurrentRank ? ` · Billboard #${t.billboardCurrentRank}` : ''}${t.spotifyGlobalRank ? ` · Spotify Global #${t.spotifyGlobalRank}` : ''}`,
+                )
+                .join('\n')}`
+            : '';
         onBridgeToStory(
-          `[Cập nhật từ Spotify — ${boardLabel}]\nCa khúc "${entry.title}"${featText} của ${entry.artist} đang giữ hạng #${entry.rank} với ${formatCompactCountDot(entry.dailyStreams)} lượt nghe/ngày (tổng ${formatCompactCountDot(entry.totalStreams)} streams, đỉnh #${entry.peakRank}).${coverText}${lyricText}\nHãy đưa thông tin bảng xếp hạng Spotify này vào mạch truyện hiện tại một cách tự nhiên.`,
+          `[Cập nhật từ Spotify — ${boardLabel}]\n${itemKindLabel} "${entry.title}"${featText} của ${entry.artist} đang giữ hạng #${entry.rank} với ${formatCompactCountDot(entry.dailyStreams)} lượt nghe/ngày (tổng ${formatCompactCountDot(entry.totalStreams)} streams, đỉnh #${entry.peakRank}).${trackBreakdown}${coverText}${lyricText}\nHãy đưa thông tin bảng xếp hạng Spotify này vào mạch truyện hiện tại một cách tự nhiên.`,
           { autoSend: true },
         );
       },
@@ -688,12 +736,18 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
 
     const handleBridgeCatalogTrack = (rel: ShowbizMusicRelease) => {
       const spStreams = rel.spotifyStreams || Math.round(rel.viewsCount * 0.45);
+      const projLabel = getMusicReleaseProjectLabel(rel.releaseType);
+      const tracksWithStats =
+        rel.tracks && rel.tracks.length > 0 ? ensureReleasePerTrackStats(rel) : [];
       const epNote =
-        rel.tracks && rel.tracks.length > 0
-          ? ` (EP ${rel.tracks.length} bài: ${rel.tracks
-              .slice(0, 6)
-              .map((t) => `#${t.trackNumber} ${t.title}`)
-              .join(', ')})`
+        tracksWithStats.length > 0
+          ? ` (${projLabel} ${tracksWithStats.length} bài${rel.spotifyAlbumRank ? ` · BXH Album/Mixtape Spotify #${rel.spotifyAlbumRank}` : ''}${rel.albumChartCurrentRank ? ` · BXH Album #${rel.albumChartCurrentRank}` : ''} — từng track tách riêng: ${tracksWithStats
+              .slice(0, 8)
+              .map(
+                (t) =>
+                  `#${t.trackNumber} "${t.title}" (${formatCompactCountDot(t.spotifyStreams || 0)} streams${t.billboardCurrentRank ? `, BB #${t.billboardCurrentRank}` : ''})`,
+              )
+              .join('; ')})`
           : '';
       const featText = rel.featuringArtist
         ? ` ft. ${rel.featuringArtist}${rel.featuringRole ? ` (${rel.featuringRole})` : ''}`
@@ -1048,7 +1102,9 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
               ? `Spotify ${regionMeta.spotifyRegionalLabel}`
               : entry.board === 'viral_50'
                 ? 'Spotify Viral 50'
-                : 'Spotify Top 100 Thể loại';
+                : entry.board === 'albums_100'
+                  ? 'Spotify Top 100 Album / Mixtape'
+                  : 'Spotify Top 100 Thể loại';
         const matchedRel =
           (entry.releaseId
             ? (phone.musicReleases || []).find((r) => r.id === entry.releaseId)
@@ -1310,6 +1366,7 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
                   label: regionMeta.spotifyRegionalLabel,
                   icon: TrendingUp,
                 },
+                { id: 'albums_100', label: 'BXH Album / Mixtape', icon: Disc3 },
                 { id: 'viral_50', label: 'Viral 50', icon: Flame },
                 { id: 'genre_100', label: 'Top 100 Thể loại', icon: Radio },
                 {
@@ -1471,12 +1528,14 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
               <div className="flex items-center justify-between border-b border-white/[0.06] px-3 py-2 text-[11px] font-semibold text-zinc-400">
                 <span>
                   {subTab === 'global_100'
-                    ? 'Spotify Top 100 Global'
+                    ? 'Spotify Top 100 Global (Ca khúc)'
                     : subTab === 'regional_100'
-                      ? `Spotify ${regionMeta.spotifyRegionalLabel}`
-                      : subTab === 'viral_50'
-                        ? `Spotify Viral 50 · ${regionMeta.shortLabel}`
-                        : `Spotify Top 100 Thể loại · ${regionMeta.shortLabel}`}
+                      ? `Spotify ${regionMeta.spotifyRegionalLabel} (Ca khúc)`
+                      : subTab === 'albums_100'
+                        ? `Spotify Top 100 Album / Mixtape · ${regionMeta.shortLabel}`
+                        : subTab === 'viral_50'
+                          ? `Spotify Viral 50 · ${regionMeta.shortLabel}`
+                          : `Spotify Top 100 Thể loại · ${regionMeta.shortLabel}`}
                 </span>
                 <span className="tabular-nums">
                   {visibleEntries.length}/{filteredEntries.length}
@@ -1577,6 +1636,13 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
                     rel.spotifyStreams || Math.round(rel.viewsCount * 0.45);
                   const spDaily =
                     rel.spotifyDailyStreams || Math.round(spStreams * 0.14);
+                  const isProject = isMultiTrackProjectRelease(rel);
+                  const projLabel = getMusicReleaseProjectLabel(rel.releaseType);
+                  const tracksWithStats =
+                    rel.tracks && rel.tracks.length > 0
+                      ? ensureReleasePerTrackStats(rel)
+                      : [];
+                  const albumRank = rel.spotifyAlbumRank || rel.albumChartCurrentRank;
                   return (
                     <div
                       key={rel.id}
@@ -1597,9 +1663,14 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
                                 ft. {rel.featuringArtist}
                               </span>
                             )}
-                            {rel.tracks && rel.tracks.length > 0 && (
-                              <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200 ring-1 ring-emerald-400/30">
-                                EP · {rel.tracks.length} bài
+                            {isProject && (
+                              <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-200 ring-1 ring-amber-400/30">
+                                {projLabel} · {Math.max(tracksWithStats.length, 1)} bài
+                              </span>
+                            )}
+                            {albumRank && (
+                              <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200 ring-1 ring-emerald-400/35 tabular-nums">
+                                BXH Album #{albumRank}
                               </span>
                             )}
                             {rel.distributorName && (
@@ -1626,18 +1697,6 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
                                 </>
                               )}
                           </div>
-                          {rel.tracks && rel.tracks.length > 0 && (
-                            <p className="mt-1 truncate text-[10px] text-zinc-400">
-                              Tracklist:{' '}
-                              {rel.tracks
-                                .slice(0, 5)
-                                .map((t) => `#${t.trackNumber} ${t.title}`)
-                                .join(' · ')}
-                              {rel.tracks.length > 5
-                                ? ` (+${rel.tracks.length - 5})`
-                                : ''}
-                            </p>
-                          )}
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
                           <button
@@ -1658,6 +1717,56 @@ export const ShowbizSpotifyApp: React.FC<ShowbizSpotifyAppProps> = React.memo(
                           </button>
                         </div>
                       </div>
+
+                      {/* Tách hiển thị từng bài (track) độc lập bên trong Mixtape / Album / EP */}
+                      {tracksWithStats.length > 0 && (
+                        <div className="mt-2.5 space-y-1 border-t border-white/[0.06] pt-2">
+                          <div className="flex items-center justify-between text-[10px] font-semibold text-zinc-400">
+                            <span>
+                              Từng bài tách riêng ({tracksWithStats.length} track)
+                            </span>
+                            <span>Stream &amp; BXH Ca khúc độc lập</span>
+                          </div>
+                          {tracksWithStats.map((tr) => (
+                            <div
+                              key={tr.id}
+                              className="flex items-center justify-between gap-2 rounded-lg bg-black/30 px-2.5 py-1.5 text-[10.5px]"
+                            >
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="w-5 shrink-0 font-bold text-zinc-500 tabular-nums">
+                                  {String(tr.trackNumber).padStart(2, '0')}
+                                </span>
+                                <span className="truncate font-semibold text-zinc-100">
+                                  {tr.title}
+                                </span>
+                                {tr.featuredArtist && (
+                                  <span className="shrink-0 text-[9.5px] text-fuchsia-300">
+                                    ft. {tr.featuredArtist}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                                {tr.billboardCurrentRank && (
+                                  <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-sky-200">
+                                    BB #{tr.billboardCurrentRank}
+                                  </span>
+                                )}
+                                {tr.spotifyGlobalRank && (
+                                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-200">
+                                    SP #{tr.spotifyGlobalRank}
+                                  </span>
+                                )}
+                                <span className="font-semibold text-emerald-300">
+                                  {formatCompactCountDot(tr.spotifyStreams || 0)}
+                                </span>
+                                <span className="text-[9.5px] text-zinc-400">
+                                  ({formatCompactCountDot(tr.spotifyDailyStreams || 0)}/ng)
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

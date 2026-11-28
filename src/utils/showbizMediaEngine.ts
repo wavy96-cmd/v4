@@ -4516,14 +4516,21 @@ export function buildMusicReleaseStoryBridgePrompt(
   const epTracks = Array.isArray(release.tracks) ? release.tracks : [];
   const epTracklistSummary =
     epTracks.length > 0
-      ? `Tracklist (${epTracks.length} ca khúc):\n` +
+      ? `Tracklist tách riêng từng bài (${epTracks.length} ca khúc — mỗi bài có stream & thứ hạng BXH riêng):\n` +
         epTracks
           .slice(0, 12)
           .map((t) => {
             const num = String(t.trackNumber).padStart(2, '0');
             const feat = t.featuredArtist ? ` feat. ${t.featuredArtist}` : '';
+            const trStats = [
+              t.spotifyStreams ? `${formatCompactMediaCount(t.spotifyStreams)} stream` : '',
+              t.billboardCurrentRank ? `Billboard #${t.billboardCurrentRank}` : '',
+              t.spotifyGlobalRank ? `Spotify Global #${t.spotifyGlobalRank}` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ');
             const trLyrics = (t.lyrics || '').trim();
-            return `  #${num} "${t.title}"${feat}${trLyrics ? `\n${trLyrics}` : ''}`;
+            return `  #${num} "${t.title}"${feat}${trStats ? ` [${trStats}]` : ''}${trLyrics ? `\n${trLyrics}` : ''}`;
           })
           .join('\n')
       : '';
@@ -4532,7 +4539,9 @@ export function buildMusicReleaseStoryBridgePrompt(
     release.viewsCount ? `${formatCompactMediaCount(release.viewsCount)} lượt xem` : '',
     release.spotifyStreams ? `${formatCompactMediaCount(release.spotifyStreams)} lượt stream Spotify` : '',
     release.likesCount ? `${formatCompactMediaCount(release.likesCount)} lượt thích` : '',
-    release.billboardCurrentRank ? `hạng #${release.billboardCurrentRank} Billboard Hot 100` : '',
+    release.albumChartCurrentRank ? `hạng #${release.albumChartCurrentRank} BXH Album / Mixtape` : '',
+    release.spotifyAlbumRank ? `hạng #${release.spotifyAlbumRank} Spotify Albums` : '',
+    release.billboardCurrentRank && epTracks.length === 0 ? `hạng #${release.billboardCurrentRank} Billboard Hot 100` : '',
     release.trendingRank ? `hạng #${release.trendingRank} Top Trending` : '',
   ]
     .filter(Boolean)

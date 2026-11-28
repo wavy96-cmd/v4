@@ -431,7 +431,11 @@ export interface ShowbizWallpaperConfig {
   lastAutoReason?: string;
 }
 
-export type ShowbizMusicChartBoard = 'billboard' | 'melon';
+export type ShowbizMusicChartBoard =
+  | 'billboard'
+  | 'billboard_daily'
+  | 'melon'
+  | 'albums';
 
 export interface ShowbizMusicChartEntry {
   id: string;
@@ -447,6 +451,20 @@ export interface ShowbizMusicChartEntry {
   streamsLabel: string;
   trendScore: number;
   storyNote?: string;
+  /** Lượt stream thực tế của chu kỳ hiện tại (VD: lượt nghe ngày trên Billboard Ngày) */
+  dailyStreams?: number;
+  /** Lượt stream ở chu kỳ cập nhật trước đó để tính chính xác tăng/giảm */
+  prevDailyStreams?: number;
+  /** Chênh lệch stream tuyệt đối so với chu kỳ trước (dương = tăng, âm = giảm) */
+  streamDelta?: number;
+  /** Phần trăm biến động stream so với chu kỳ trước (VD: +12.4 hoặc -3.8) */
+  streamDeltaPct?: number;
+  /** Số ngày trụ hạng (cho Billboard Ngày) */
+  daysOnChart?: number;
+  /** Lịch sử stream qua các chu kỳ cập nhật truyện gần nhất (tối đa 8 mốc) */
+  streamHistory?: number[];
+  /** Nhãn chu kỳ cập nhật truyện gần nhất */
+  lastCycleLabel?: string;
   /** URL ảnh bìa đĩa đơn/album từ iTunes Search API (0 KB, lưu trực tiếp) */
   coverUrl?: string;
   /** Ảnh bìa đầy đủ hoặc avatar nén cho bài hát của Main */
@@ -458,6 +476,15 @@ export interface ShowbizMusicChartEntry {
   coverMeta?: ShowbizVisualImageMeta;
   /** Nghệ sĩ kết hợp (ft.) nếu có */
   featuringArtist?: string;
+  /** Liên kết với bản phát hành / track cụ thể của Main */
+  releaseId?: string;
+  trackId?: string;
+  /** Tên Album / Mixtape / EP gốc khi một track lẻ trong dự án lọt BXH ca khúc */
+  parentReleaseTitle?: string;
+  /** Số lượng ca khúc (trên BXH Album / Mixtape) */
+  trackCount?: number;
+  /** Phân loại dự án (mixtape / album / ep / single...) */
+  releaseType?: ShowbizMusicReleaseType;
 }
 
 export type ShowbizMarketAssetKind = 'stock' | 'crypto';
@@ -912,7 +939,17 @@ export interface ShowbizContractItem {
 
 export interface ShowbizEconomyState {
   billboard: ShowbizMusicChartEntry[];
+  /** BXH Billboard Ngày — cập nhật biến động tăng/giảm stream theo từng chu kỳ của truyện */
+  billboardDaily?: ShowbizMusicChartEntry[];
+  /** Khóa chu kỳ truyện gần nhất đã chốt cho Billboard Ngày (dayKey + turnCount) */
+  lastDailyBillboardCycleKey?: string;
+  /** Nhãn ngày/chu kỳ cập nhật gần nhất của Billboard Ngày */
+  lastDailyBillboardCycleLabel?: string;
+  /** Số chu kỳ cập nhật Billboard Ngày đã ghi nhận */
+  dailyBillboardCycleCount?: number;
   melon: ShowbizMusicChartEntry[];
+  /** BXH Album / Mixtape (Billboard 200 / Album Chart) tách riêng khỏi BXH Ca khúc */
+  albums?: ShowbizMusicChartEntry[];
   marketAssets: ShowbizMarketAsset[];
   holdings: ShowbizPortfolioHolding[];
   personalBalanceUsd: number;
@@ -1109,7 +1146,14 @@ export interface ShowbizMusicComment {
   replies?: ShowbizMusicCommentReply[];
 }
 
-export type ShowbizMusicReleaseType = 'single' | 'mv' | 'demo' | 'live' | 'ep';
+export type ShowbizMusicReleaseType =
+  | 'single'
+  | 'mv'
+  | 'demo'
+  | 'live'
+  | 'ep'
+  | 'mixtape'
+  | 'album';
 
 export type ShowbizRegionId =
   | 'us_west_global'
@@ -1154,7 +1198,8 @@ export type ShowbizSpotifyChartId =
   | 'global_100'
   | 'regional_100'
   | 'viral_50'
-  | 'genre_100';
+  | 'genre_100'
+  | 'albums_100';
 
 export interface ShowbizSpotifyChartEntry {
   id: string;
@@ -1173,6 +1218,14 @@ export interface ShowbizSpotifyChartEntry {
   isStoryArtist?: boolean;
   isMcTrack?: boolean;
   releaseId?: string;
+  /** ID track lẻ khi ca khúc trích từ Mixtape / Album / EP lọt BXH ca khúc */
+  trackId?: string;
+  /** Tên Album / Mixtape / EP gốc chứa track này */
+  parentReleaseTitle?: string;
+  /** Số lượng ca khúc (dành cho BXH Album / Mixtape) */
+  trackCount?: number;
+  /** Phân loại dự án âm nhạc (mixtape / album / ep / single) */
+  releaseType?: ShowbizMusicReleaseType;
   storyNote?: string;
   /** URL ảnh bìa đĩa đơn/album từ iTunes Search API (0 KB, lưu trực tiếp) */
   coverUrl?: string;
@@ -1247,9 +1300,9 @@ export interface ShowbizReleaseTrackItem {
   title: string;
   /** Nghệ sĩ góp giọng (nếu có) */
   featuredArtist?: string;
-  /** Thể loại riêng cho track (kế thừa EP nếu để trống) */
+  /** Thể loại riêng cho track (kế thừa EP / Mixtape / Album nếu để trống) */
   genre?: string;
-  /** Concept / mô tả riêng của ca khúc (kế thừa concept EP nếu để trống) */
+  /** Concept / mô tả riêng của ca khúc (kế thừa concept dự án nếu để trống) */
   description?: string;
   /** Toàn bộ lời bài hát (Full Lyrics) riêng của track */
   lyrics?: string;
@@ -1257,6 +1310,17 @@ export interface ShowbizReleaseTrackItem {
   lyricBarPresetId?: ShowbizLyricBarPresetId;
   /** Đoạn 4 bar trích xuất cụ thể cho track */
   lyricBarFocusText?: string;
+  /** Chỉ số stream / lượt xem riêng của từng bài trong Mixtape / Album / EP */
+  spotifyStreams?: number;
+  spotifyDailyStreams?: number;
+  viewsCount?: number;
+  /** Thứ hạng BXH riêng của từng track (không bị gom chung với tên Album/Mixtape) */
+  spotifyGlobalRank?: number;
+  spotifyRegionalRank?: number;
+  spotifyPeakRank?: number;
+  billboardCurrentRank?: number;
+  billboardPeakRank?: number;
+  melonCurrentRank?: number;
 }
 
 export interface ShowbizMusicRelease {
@@ -1267,7 +1331,7 @@ export interface ShowbizMusicRelease {
   artistName: string;
   artistHandle: string;
   description: string;
-  /** Danh sách nhiều ca khúc khi phát hành dạng EP / Mini Album */
+  /** Danh sách nhiều ca khúc khi phát hành dạng EP / Mixtape / Album */
   tracks?: ShowbizReleaseTrackItem[];
   /** Toàn bộ lời bài hát (Full Lyrics) để cộng đồng / NPC phân tích sát câu chữ */
   lyrics?: string;
@@ -1290,9 +1354,14 @@ export interface ShowbizMusicRelease {
   sourceWavId?: string;
   sourceWavFileName?: string;
   audioQualityScore?: number;
-  /** Thứ hạng Billboard hiện tại & cao nhất đã đạt */
+  /** Thứ hạng Billboard Hot 100 (dành cho Single hoặc hạng cao nhất của track trong dự án) */
   billboardCurrentRank?: number;
   billboardPeakRank?: number;
+  /** Thứ hạng riêng trên BXH Album / Mixtape (Billboard 200 / Spotify Top Albums) */
+  albumChartCurrentRank?: number;
+  albumChartPeakRank?: number;
+  spotifyAlbumRank?: number;
+  spotifyAlbumPeakRank?: number;
   /** Các mốc báo chí/MXH đã tạo để không spam bài trùng khi đồng bộ lại */
   syncedNewsMilestones?: string[];
   /** Ảnh bìa dạng avatar thu gọn lưu riêng trong danh sách nhạc của Main — không bị dọn khi dọn ảnh tạm màn Truyện */
