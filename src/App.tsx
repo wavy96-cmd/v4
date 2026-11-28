@@ -8436,6 +8436,9 @@ export default function App() {
         curPhone.musicReleases !== rawNextPhone.musicReleases ||
         curPhone.distributionHistory !== rawNextPhone.distributionHistory ||
         curPhone.trendingVideos !== rawNextPhone.trendingVideos ||
+        curPhone.youtubeMcCommentsByVideoKey !== rawNextPhone.youtubeMcCommentsByVideoKey ||
+        curPhone.youtubeMcCommentHistory !== rawNextPhone.youtubeMcCommentHistory ||
+        curPhone.recentPhoneToStoryEvents !== rawNextPhone.recentPhoneToStoryEvents ||
         curPhone.storyChartAchievements !== rawNextPhone.storyChartAchievements ||
         curPhone.posts !== rawNextPhone.posts ||
         curPhone.threadsPosts !== rawNextPhone.threadsPosts ||

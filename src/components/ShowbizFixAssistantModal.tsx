@@ -60,6 +60,7 @@ import {
 } from '../utils/showbizEconomy';
 import {
   evaluateMainShowbizFame,
+  mergePreservedMcCommentsIntoTrendingVideos,
   refreshShowbizNewsWithAi,
   refreshShowbizTrendingWithAi,
   syncYoutubeSubLeaderboard,
@@ -2039,11 +2040,17 @@ export const ShowbizFixAssistantModal: React.FC<ShowbizFixAssistantModalProps> =
 
           // 5. Tái thiết lập tin tức thế giới & Trending theo đúng khu vực
           if (needsNewsRebuild) {
+            const mergedRebuildTrending = mergePreservedMcCommentsIntoTrendingVideos(
+              next.trendingVideos,
+              rebuiltTrending || [],
+              next.youtubeMcCommentsByVideoKey,
+            );
             next = {
               ...next,
               newsArticles: rebuiltNews,
               lastNewsUpdatedAt: now,
-              trendingVideos: rebuiltTrending,
+              trendingVideos: mergedRebuildTrending.mergedVideos,
+              youtubeMcCommentsByVideoKey: mergedRebuildTrending.nextArchive,
               lastTrendingUpdatedAt: now,
             };
           }

@@ -1,5 +1,6 @@
 import type {
   ArkState,
+  ShowbizCelebrityRelationshipRecord,
   ShowbizCreatorStats,
   ShowbizFanCommentTone,
   ShowbizMusicComment,
@@ -3364,19 +3365,180 @@ export function buildSharedNewsPostWithReactions(
 }
 
 /**
- * Tạo 6–10 bình luận sát tiêu đề, kênh và bối cảnh truyện cho 1 video Trending ShowbizTube.
- * Được lưu bền vững ngay trên video để những lần mở sau hiển thị tức thì.
+ * Khóa nhận diện bền vững cho mỗi video Trending YouTube (khớp cả khi reload Trend sinh ID mới).
+ */
+export function makeYoutubeVideoCommentKey(
+  video: Pick<ShowbizTrendingItem, 'id' | 'title' | 'channelName' | 'releaseId'>,
+): string {
+  if (video.releaseId && video.releaseId.trim()) {
+    return `rel::${video.releaseId.trim()}`;
+  }
+  const ch = normalizeCharacterKey(video.channelName || '');
+  const title = normalizeCharacterKey(video.title || '');
+  if (ch || title) return `vid::${ch}::${title}`;
+  return `id::${video.id}`;
+}
+
+function dedupeMusicCommentsKeepingMcFirst(
+  mcComments: ShowbizMusicComment[],
+  audienceComments: ShowbizMusicComment[],
+  maxTotal = 45,
+): ShowbizMusicComment[] {
+  const seen = new Set<string>();
+  const pinnedMc: ShowbizMusicComment[] = [];
+  for (const cm of mcComments) {
+    if (!cm || !cm.text?.trim()) continue;
+    const dedupeKey = cm.id || `mc::${cm.text.trim().toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    pinnedMc.push({ ...cm, isMc: true });
+  }
+  pinnedMc.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  const others: ShowbizMusicComment[] = [];
+  for (const cm of audienceComments) {
+    if (!cm || !cm.text?.trim() || cm.isMc) continue;
+    const dedupeKey = cm.id || `${cm.authorHandle}::${cm.text.trim().toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    others.push(cm);
+  }
+  const keepOtherLimit = Math.max(8, maxTotal - pinnedMc.length);
+  return [...pinnedMc, ...others.slice(0, keepOtherLimit)];
+}
+
+/**
+ * Bảo toàn tuyệt đối bình luận của Main (Wavy) khi tải lại / cập nhật danh sách YouTube Trending.
+ * - Ghép lại toàn bộ bình luận `isMc: true` theo cả `video.id`, `releaseId`, và `channelName::title`.
+ * - Nếu video Main từng bình luận tạm rớt khỏi danh sách Trend mới, vẫn giữ video đó cuối danh sách
+ *   để Main không bao giờ bị mất dấu bình luận đã đăng, đồng thời trả về kho lưu trữ `nextArchive`.
+ */
+export function mergePreservedMcCommentsIntoTrendingVideos(
+  prevVideos: ShowbizTrendingItem[] | undefined,
+  nextVideos: ShowbizTrendingItem[],
+  existingArchive?: Record<string, ShowbizMusicComment[]>,
+): {
+  mergedVideos: ShowbizTrendingItem[];
+  nextArchive: Record<string, ShowbizMusicComment[]>;
+  preservedMcCommentCount: number;
+} {
+  const prevList = prevVideos || [];
+  const archive: Record<string, ShowbizMusicComment[]> = {
+    ...(existingArchive || {}),
+  };
+
+  const addToArchive = (key: string, comments: ShowbizMusicComment[]) => {
+    if (!key || comments.length === 0) return;
+    const cur = archive[key] || [];
+    archive[key] = dedupeMusicCommentsKeepingMcFirst([...comments, ...cur], [], 30);
+  };
+
+  const prevById = new Map<string, ShowbizTrendingItem>();
+  const prevByKey = new Map<string, ShowbizTrendingItem>();
+  const matchedPrevIds = new Set<string>();
+
+  for (const pv of prevList) {
+    prevById.set(pv.id, pv);
+    const k = makeYoutubeVideoCommentKey(pv);
+    prevByKey.set(k, pv);
+    const mcOnly = (pv.comments || []).filter((c) => c.isMc);
+    if (mcOnly.length > 0) {
+      addToArchive(k, mcOnly);
+      addToArchive(pv.id, mcOnly);
+    }
+  }
+
+  let preservedMcCommentCount = 0;
+
+  const mergedNext = nextVideos.map((nv) => {
+    const key = makeYoutubeVideoCommentKey(nv);
+    const matchedPrev = prevById.get(nv.id) || prevByKey.get(key);
+    if (matchedPrev) matchedPrevIds.add(matchedPrev.id);
+
+    const mcFromArchive = [
+      ...(archive[key] || []),
+      ...(archive[nv.id] || []),
+      ...(matchedPrev ? archive[matchedPrev.id] || [] : []),
+    ];
+    const mcFromPrev = (matchedPrev?.comments || []).filter((c) => c.isMc);
+    const mcFromNext = (nv.comments || []).filter((c) => c.isMc);
+    const allMc = dedupeMusicCommentsKeepingMcFirst(
+      [...mcFromNext, ...mcFromPrev, ...mcFromArchive],
+      [],
+      30,
+    );
+
+    const audienceComments =
+      nv.comments && nv.comments.length > 0
+        ? nv.comments.filter((c) => !c.isMc)
+        : (matchedPrev?.comments || []).filter((c) => !c.isMc);
+
+    if (allMc.length === 0 && audienceComments.length === 0) {
+      return nv;
+    }
+
+    if (allMc.length > 0) {
+      preservedMcCommentCount += allMc.length;
+      addToArchive(key, allMc);
+      addToArchive(nv.id, allMc);
+    }
+
+    const mergedComments = dedupeMusicCommentsKeepingMcFirst(allMc, audienceComments, 45);
+    return {
+      ...nv,
+      comments: mergedComments,
+      commentsCount: Math.max(
+        nv.commentsCount || 0,
+        matchedPrev?.commentsCount || 0,
+        mergedComments.length,
+      ),
+    };
+  });
+
+  // Giữ lại các video Trend cũ mà Main đã từng bình luận nếu bản refresh mới không trả về video đó
+  const rescuedPrevVideos: ShowbizTrendingItem[] = [];
+  for (const pv of prevList) {
+    if (matchedPrevIds.has(pv.id)) continue;
+    const mcOnly = (pv.comments || []).filter((c) => c.isMc);
+    if (mcOnly.length === 0) continue;
+    preservedMcCommentCount += mcOnly.length;
+    rescuedPrevVideos.push({
+      ...pv,
+      rank: mergedNext.length + rescuedPrevVideos.length + 1,
+      comments: dedupeMusicCommentsKeepingMcFirst(
+        mcOnly,
+        (pv.comments || []).filter((c) => !c.isMc),
+        45,
+      ),
+    });
+  }
+
+  const finalVideos = [...mergedNext, ...rescuedPrevVideos].slice(0, 18);
+
+  return {
+    mergedVideos: finalVideos,
+    nextArchive: archive,
+    preservedMcCommentCount,
+  };
+}
+
+/**
+ * Tạo 7–10 bình luận sát tiêu đề, kênh và bối cảnh truyện cho 1 video Trending ShowbizTube.
+ * Hỗ trợ `reloadNonce` để mỗi lần bấm Reload bình luận đều mang luồng bình luận mới sống động.
  */
 export function generateTrendingVideoComments(
   state: ArkState,
   phone: ShowbizPhoneState,
   video: ShowbizTrendingItem,
+  reloadNonce = 0,
 ): ShowbizMusicComment[] {
   const clockLabel = getStoryClockCompactLabel(state);
   const mc = getShowbizMcProfile(state);
   const region = resolveShowbizRegion(state, phone);
   const now = Date.now();
-  const seed = hashSeedString(`${video.id}|${video.title}|${video.channelName}`);
+  const seed = hashSeedString(
+    `${video.id}|${video.title}|${video.channelName}|reload:${reloadNonce}`,
+  );
   const count = 7 + (seed % 4); // 7..10 comments
 
   const viewerPool: Array<{
@@ -3397,6 +3559,10 @@ export function generateTrendingVideoComments(
     { name: 'Alex Nguyen', handle: '@alexng.sound', tone: 'netizen' },
     { name: 'Mina Park', handle: '@minapark.kr', tone: 'stan' },
     { name: 'Jayce Kim', handle: '@jayce_808', tone: 'critic' },
+    { name: 'Linh Chi', handle: '@linhchi_live', tone: 'fan', badge: 'Cú đêm' },
+    { name: 'Tâm An', handle: '@taman.beats', tone: 'critic' },
+    { name: 'Devon LA', handle: '@devon_westside', tone: 'stan' },
+    { name: 'Sora Sato', handle: '@sora_tokyo', tone: 'netizen' },
   ];
 
   const shortTitle = video.title.slice(0, 48);
@@ -3417,6 +3583,9 @@ export function generateTrendingVideoComments(
       isGlobal
         ? `Fan quốc tế lẫn fan Việt đều kéo vào cày view rần rần, đẳng cấp thật sự!`
         : `Nhạc thế này mới gọi là chất lượng, mong sớm có bản live band nữa!`,
+      `Lúc ${clockLabel} vẫn còn hàng chục nghìn người đang xem cùng lúc, sức hút khủng khiếp thật sự.`,
+      `Beat chuyển nhịp ở đoạn bridge thông minh vãi, nghe trên loa xịn chắc rung cả phòng.`,
+      `Ai từ TikTok / Reels chạy qua tìm bản full điểm danh phát nào 🙋‍♂️🔥`,
     ],
     stage: [
       `Hát live sân khấu này của ${video.channelName} đỉnh thực sự, ăn đứt bản thu luôn 🎤🔥`,
@@ -3429,6 +3598,7 @@ export function generateTrendingVideoComments(
       `Top #${video.rank} Trending hoàn toàn xứng đáng, màn trình diễn đáng nhớ nhất tuần!`,
       `Đoạn fanchant đồng thanh nghe đã tai kinh khủng.`,
       `Đề nghị ${video.channelName} tung bản full fancam 4K để cày tới sáng!!`,
+      `Ánh sáng sân khấu kết hợp visual đoạn cao trào làm mình tua lại 5 lần rồi.`,
     ],
     drama: [
       `Vụ "${shortTitle}" đang ầm ĩ khắp MXH từ sáng tới giờ, xem clip mới thấy nhiều chi tiết bất ngờ 👀`,
@@ -3441,6 +3611,7 @@ export function generateTrendingVideoComments(
       `Đúng là người nổi tiếng, nhất cử nhất động đều bị soi từng giây một.`,
       `Chờ diễn biến tiếp theo, cảm giác câu chuyện này chưa dừng lại ở đây đâu.`,
       `Giữ cái đầu lạnh nha mọi người, đợi thêm bằng chứng rõ ràng đã.`,
+      `Bên Threads cũng đang bùng nổ vụ này luôn rồi, tốc độ lan truyền chóng mặt.`,
     ],
     interview: [
       `Cách trả lời phỏng vấn của ${video.channelName} tinh tế và EQ cao thật sự 👏`,
@@ -3484,19 +3655,20 @@ export function generateTrendingVideoComments(
   const results: ShowbizMusicComment[] = [];
 
   for (let i = 0; i < count; i += 1) {
-    const viewer = viewerPool[(seed + i * 5) % viewerPool.length];
-    let text = lines[(seed + i) % lines.length];
-    if (video.isMcRelated && i === 0) {
+    const viewer = viewerPool[(seed + i * 5 + reloadNonce * 3) % viewerPool.length];
+    let text = lines[(seed + i * 2 + reloadNonce) % lines.length];
+    if (video.isMcRelated && i === 0 && reloadNonce % 2 === 0) {
       text = `Ủng hộ ${mc.name} hết mình!! "${shortTitle}" quá đỉnh, cày view lên Top cao hơn nữa nào 🔥🔥`;
     }
     const baseLikes = Math.max(
       4,
       Math.round(
-        ((video.likesCount || 1200) / (18 + i * 11)) * (0.6 + ((seed + i * 7) % 9) * 0.08),
+        ((video.likesCount || 1200) / (18 + i * 11)) *
+          (0.6 + ((seed + i * 7 + reloadNonce * 3) % 9) * 0.08),
       ),
     );
     results.push({
-      id: `sb_tr_cm_${video.id}_${i}_${now}`,
+      id: `sb_tr_cm_${video.id}_${reloadNonce}_${i}_${now}`,
       authorName: viewer.name,
       authorHandle: viewer.handle,
       tone: viewer.tone,
@@ -3510,6 +3682,291 @@ export function generateTrendingVideoComments(
   }
 
   return results;
+}
+
+/**
+ * Làm mới luồng bình luận cho 1 video Trending mà tuyệt đối giữ nguyên toàn bộ bình luận của Main (`isMc: true`).
+ */
+export function refreshTrendingVideoCommentsPreservingMc(
+  state: ArkState,
+  phone: ShowbizPhoneState,
+  video: ShowbizTrendingItem,
+  reloadNonce: number,
+  archivedMcComments?: ShowbizMusicComment[],
+): {
+  comments: ShowbizMusicComment[];
+  preservedMcCount: number;
+  addedAudienceCount: number;
+} {
+  const existingMc = (video.comments || []).filter((c) => c.isMc);
+  const allMc = dedupeMusicCommentsKeepingMcFirst(
+    [...existingMc, ...(archivedMcComments || [])],
+    [],
+    30,
+  );
+  const freshAudience = generateTrendingVideoComments(
+    state,
+    phone,
+    video,
+    reloadNonce,
+  );
+  const merged = dedupeMusicCommentsKeepingMcFirst(allMc, freshAudience, 45);
+  return {
+    comments: merged,
+    preservedMcCount: allMc.length,
+    addedAudienceCount: freshAudience.length,
+  };
+}
+
+/**
+ * Sinh / làm mới bình luận độc giả dưới bài báo Tin tức Showbiz (luôn giữ bình luận của Main).
+ */
+export function generateNewsArticleComments(
+  state: ArkState,
+  article: ShowbizNewsArticle,
+  reloadNonce = 0,
+): ShowbizMusicComment[] {
+  const clockLabel = getStoryClockCompactLabel(state);
+  const now = Date.now();
+  const seed = hashSeedString(
+    `${article.id}|${article.headline}|${article.sourceOutlet}|n:${reloadNonce}`,
+  );
+  const readers: Array<{
+    name: string;
+    handle: string;
+    tone: ShowbizMusicComment['tone'];
+    badge?: string;
+  }> = [
+    { name: 'Minh Khôi', handle: '@mkhoi_news', tone: 'netizen', badge: 'Độc giả' },
+    { name: 'Hải Yến', handle: '@hyen.press', tone: 'critic', badge: 'Phân tích' },
+    { name: 'Thảo Vy', handle: '@tvy_showbiz', tone: 'fan' },
+    { name: 'Quốc Anh', handle: '@qanh.check', tone: 'hater', badge: 'Phản biện' },
+    { name: 'Gia Hân', handle: '@giahan_24h', tone: 'stan' },
+    { name: 'Kevin Tran', handle: '@kevint_la', tone: 'critic' },
+    { name: 'Lan Phương', handle: '@lanphuong.k', tone: 'netizen' },
+    { name: 'Tùng Lâm', handle: '@tunglam.media', tone: 'critic', badge: 'Trong ngành' },
+  ];
+
+  const shortHead = article.headline.slice(0, 56);
+  const focusChar = article.relatedCharacters?.[0] || 'nhân vật chính trong bài';
+  const pools: Record<ShowbizNewsCategory, string[]> = {
+    drama: [
+      `Đọc bài của ${article.sourceOutlet} mà bất ngờ thật sự, vụ "${shortHead}" đúng kiểu càng đào càng nhiều tình tiết 👀`,
+      `Khoan vội kết luận, báo giật tít mạnh tay lắm nhưng công nhận câu chuyện của ${focusChar} đang hot nhất hôm nay.`,
+      `Cư dân mạng trên Threads lẫn MXH đang cãi nhau kịch liệt về bài báo này luôn rồi!`,
+      `Phía đại diện truyền thông xử lý khủng hoảng lần này quyết định tất cả, hóng thông cáo tiếp theo.`,
+      `Mình theo dõi ${focusChar} từ lâu nên vẫn chờ nghe phản hồi chính thức từ hai phía.`,
+      `Showbiz tháng này không ngày nào yên ả, vừa mở máy lên đã thấy tin nóng từ ${article.sourceOutlet}.`,
+      `Đoạn trích dẫn giữa bài nghe ẩn ý sâu xa thật, đọc kỹ mới thấy không hề đơn giản.`,
+    ],
+    interview: [
+      `Bài phỏng vấn này của ${article.sourceOutlet} chất lượng quá, góc nhìn của ${focusChar} rất chín chắn 👏`,
+      `Đoạn quote nổi bật trong bài nghe thấm thật sự, đúng kiểu người đã trải qua áp lực lớn của showbiz.`,
+      `Phóng viên đặt câu hỏi tinh tế nên ${focusChar} mới chia sẻ cởi mở đến vậy.`,
+      `Đọc xong có thiện cảm hơn hẳn, không bị sáo rỗng như mấy bài PR thông thường.`,
+      `Hy vọng sớm có video phỏng vấn đầy đủ chứ đọc chữ vẫn thấy cuốn không dứt.`,
+      `Một trong những bài phỏng vấn đáng đọc nhất tuần này trên ${article.sourceOutlet}.`,
+    ],
+    music: [
+      `Phân tích âm nhạc bài này rất chuẩn, thị trường đang dịch chuyển nhanh và ${focusChar} nắm bắt quá tốt 🔥`,
+      `Nhìn số liệu stream với độ thảo luận gần đây là đủ hiểu sức bật không phải dạng vừa.`,
+      `Mình cực kỳ hóng sản phẩm kế tiếp sau bài báo này, chất nhạc đang vào độ chín rồi.`,
+      `Báo quốc tế cũng bắt đầu nhắc tên rồi kìa, đúng là thời tới cản không nổi.`,
+      `Khán giả giờ nghe nhạc kỹ tính lắm, trụ được trên BXH nghĩa là sản phẩm phải có thực lực thật.`,
+      `Đọc xong phải mở ngay Spotify nghe lại luôn mới đã!`,
+    ],
+    fashion: [
+      `Visual lẫn khí chất của ${focusChar} trong chiến dịch này đúng chuẩn high-fashion không lệch đi đâu được ✨`,
+      `Các nhà mốt lớn dạo này chọn gương mặt đại diện mát tay thật, độ nhận diện tăng vùn vụt.`,
+      `Ảnh chụp lookbook sắc nét kinh khủng, dự là item này lại cháy hàng khắp store thôi.`,
+      `Khí chất này bước lên thảm đỏ quốc tế chắc chắn chiếm trọn ống kính phóng viên.`,
+      `Đẳng cấp thật sự, vừa có nhạc vừa có thời trang song hành thế này độ phủ mới bền.`,
+      `Xin info thương hiệu trong bài gấp, phối đồ quá sang!`,
+    ],
+    industry: [
+      `Bài phân tích hậu trường của ${article.sourceOutlet} mở mang tầm mắt thật, sau ánh đèn toàn những nước cờ lớn.`,
+      `Ai làm trong ngành giải trí đọc bài này mới thấy chiến lược của ekip ${focusChar} bài bản cỡ nào.`,
+      `Thị trường năm nay cạnh tranh khốc liệt nhưng nhân tố mới biết cách bứt phá vẫn thắng đậm.`,
+      `Thích đọc mấy bài chuyên sâu về hậu trường thế này hơn là tin đồn câu view.`,
+      `Chờ xem bước đi tiếp theo trong quý này, chắc chắn còn nhiều cú bắt tay bất ngờ.`,
+      `Thông tin quá sắc bén, thảo nào bài lên top đọc nhiều nhanh thế.`,
+    ],
+  };
+
+  const lines = pools[article.category] || pools.drama;
+  const count = 5 + (seed % 3);
+  return Array.from({ length: count }, (_, i) => {
+    const r = readers[(seed + i * 3 + reloadNonce * 2) % readers.length];
+    return {
+      id: `sb_news_cm_${article.id}_${reloadNonce}_${i}_${now}`,
+      authorName: r.name,
+      authorHandle: r.handle,
+      tone: r.tone,
+      ...(r.badge ? { badgeLabel: r.badge } : {}),
+      text: lines[(seed + i + reloadNonce) % lines.length],
+      likes: 18 + ((seed + i * 29 + reloadNonce * 11) % 340),
+      createdAt: now - (count - i) * 90_000,
+      storyTimeLabel: clockLabel,
+      isMc: false,
+    };
+  });
+}
+
+export function refreshNewsArticleCommentsPreservingMc(
+  state: ArkState,
+  article: ShowbizNewsArticle,
+  reloadNonce: number,
+): ShowbizMusicComment[] {
+  const existingMc = (article.comments || []).filter((c) => c.isMc);
+  const fresh = generateNewsArticleComments(state, article, reloadNonce);
+  return dedupeMusicCommentsKeepingMcFirst(existingMc, fresh, 35);
+}
+
+/**
+ * Sinh / làm mới bình luận MXH cho mục "Đời tư & Hẹn hò Sao" (luôn bảo toàn bình luận của Main).
+ */
+export function generateCelebrityRelationshipComments(
+  state: ArkState,
+  rec: ShowbizCelebrityRelationshipRecord,
+  reloadNonce = 0,
+): ShowbizMusicComment[] {
+  const clockLabel = getStoryClockCompactLabel(state);
+  const now = Date.now();
+  const seed = hashSeedString(
+    `${rec.id}|${rec.artistName}|${rec.status}|${rec.partnerName || ''}|cr:${reloadNonce}`,
+  );
+  const partner = rec.partnerName ? rec.partnerName : 'người bí ẩn';
+  const tags: Array<{ name: string; handle: string; tone: ShowbizMusicComment['tone'] }> = [
+    { name: 'Tea Hunter', handle: '@tea_box', tone: 'netizen' },
+    { name: 'Cam Spotter', handle: '@cam_spot', tone: 'stan' },
+    { name: 'Pop Radar', handle: '@pop_radar', tone: 'fan' },
+    { name: 'Real Check', handle: '@real_ck', tone: 'critic' },
+    { name: 'Ship Room', handle: '@ship_rm', tone: 'stan' },
+    { name: 'Lurk 99', handle: '@lurk_99', tone: 'hater' },
+  ];
+
+  const scriptsByStatus: Record<ShowbizCelebrityRelationshipRecord['status'], string[]> = {
+    public_dating: [
+      `${rec.artistName} với ${partner} công khai nhìn đẹp đôi xỉu luôn á, visual bùng nổ thực sự 💖`,
+      `Khỏi phải đồn đoán nữa rồi, cặp đôi quyền lực mới của giới giải trí gọi tên ${rec.artistName} & ${partner}!`,
+      `Nghe bảo hai bên hợp tính nhau lắm, nhìn ảnh paparazzi chụp thôi đã thấy năng lượng tích cực.`,
+      `Fan của ${rec.artistName} chúc phúc nhiệt tình luôn, miễn thần tượng hạnh phúc là được.`,
+      `Từ hồi tin đồn râm ran mình đã nghi rồi, quả nhiên hôm nay công khai thật!`,
+    ],
+    rumored_dating: [
+      `Khoan đã, vụ ${rec.artistName} dính tin đồn với ${partner} là thật hay chỉ trùng lịch trình thôi vậy mọi người 👀`,
+      `Zoom ảnh chụp hậu trường đi mấy ní, thấy ${rec.artistName} đứng gần ${partner} hơi bị tự nhiên nha!`,
+      `Bên công ty chưa xác nhận thì cứ hóng nhẹ thôi, nhưng phải công nhận tổ hợp này gây bão mạng thật.`,
+      `Cứ mỗi lần có tin đồn liên quan tới ${rec.artistName} là Threads với MXH lại thức trắng đêm 😂`,
+      `Tôi đặt kèo 70% là có tương tác thật, còn hẹn hò hay dự án chung thì đợi tuần sau rõ liền.`,
+    ],
+    married_engaged: [
+      `Chúc mừng hạnh phúc ${rec.artistName} và ${partner}!! Đúng chuẩn cặp đôi viên mãn nhất showbiz 💍✨`,
+      `Nhìn cách ${rec.artistName} giữ gìn hạnh phúc giữa showbiz ồn ào mà ngưỡng mộ ghê.`,
+      `Mỗi lần thấy tin mới về gia đình ${rec.artistName} là thấy ấm lòng hẳn.`,
+      `Cả sự nghiệp lẫn đời tư đều đỉnh cao, đúng hình mẫu đáng mơ ước!`,
+      `Hy vọng hai người sớm có thêm khoảnh khắc chung tại sự kiện lớn sắp tới.`,
+    ],
+    single_private: [
+      `${rec.artistName} đang ở thời kỳ tập trung tối đa cho sự nghiệp, độc thân vui tính thế này lại càng cuốn ✨`,
+      `Đúng kiểu kín tiếng đời tư để khán giả chú ý vào tác phẩm, rất nể ${rec.artistName}.`,
+      `Độc thân nhưng tin đồn ghép đôi vẫn cứ bay tới tấp quanh ${rec.artistName} mỗi tuần haha 😂`,
+      `Mong ${rec.artistName} giữ phong độ đỉnh cao thế này cho dự án sắp tới nha!`,
+      `Không ồn ào tình ái, chỉ thấy chạy lịch trình và tung sản phẩm chất lượng.`,
+    ],
+  };
+
+  const lines = scriptsByStatus[rec.status] || scriptsByStatus.rumored_dating;
+  const count = 4;
+  return Array.from({ length: count }, (_, i) => {
+    const t = tags[(seed + i * 2 + reloadNonce) % tags.length];
+    return {
+      id: `sb_rel_cm_${rec.id}_${reloadNonce}_${i}_${now}`,
+      authorName: t.name,
+      authorHandle: t.handle,
+      tone: t.tone,
+      text: lines[(seed + i + reloadNonce) % lines.length],
+      likes: 24 + ((seed + i * 19 + reloadNonce * 7) % 210),
+      createdAt: now - (count - i) * 75_000,
+      storyTimeLabel: clockLabel,
+      isMc: false,
+    };
+  });
+}
+
+export function refreshCelebrityRelationshipCommentsPreservingMc(
+  state: ArkState,
+  rec: ShowbizCelebrityRelationshipRecord,
+  reloadNonce: number,
+): ShowbizMusicComment[] {
+  const existingMc = (rec.comments || []).filter((c) => c.isMc);
+  const fresh = generateCelebrityRelationshipComments(state, rec, reloadNonce);
+  return dedupeMusicCommentsKeepingMcFirst(existingMc, fresh, 24);
+}
+
+/**
+ * Làm mới bình luận trên bài đăng Trang cá nhân Nghệ sĩ (giữ nguyên toàn bộ bình luận của Main).
+ */
+export function refreshArtistProfilePostCommentsPreservingMc(
+  artistName: string,
+  post: ShowbizPhonePost,
+  reloadNonce: number,
+): ShowbizPhoneComment[] {
+  const now = Date.now();
+  const seed = hashSeedString(
+    `${post.id}|${artistName}|${post.content.slice(0, 48)}|ap:${reloadNonce}`,
+  );
+  const existingMc = (post.comments || []).filter((c) => c.isMc);
+
+  const pool: Array<{
+    name: string;
+    handle: string;
+    group: ShowbizPhoneComment['authorGroup'];
+    badge: string;
+  }> = [
+    { name: 'Stan Daily', handle: '@stan_daily', group: 'fan', badge: 'Fan cứng' },
+    { name: 'Pop Snap', handle: '@pop_snap', group: 'netizen', badge: 'CĐM' },
+    { name: 'Backstage Insider', handle: '@insider_la', group: 'media', badge: 'Báo chí' },
+    { name: 'Vibe Check', handle: '@vibecheck_09', group: 'fan', badge: 'Top Fan' },
+    { name: 'Style Watch', handle: '@style_watch', group: 'brand', badge: 'Thời trang' },
+    { name: 'Night Owl', handle: '@owl_scroll', group: 'netizen', badge: 'Cú đêm' },
+    { name: 'Sound Critic', handle: '@sound_ck', group: 'netizen', badge: 'Review' },
+  ];
+
+  const lines = [
+    `${artistName} đăng bài nào là visual bùng nổ bài đó, không góc chết thật sự 🔥`,
+    `Đợi mãi mới thấy ${artistName} cập nhật trang cá nhân, thông báo vừa rung là chạy vào liền!`,
+    `Khí chất này đúng kiểu ngôi sao hạng A, càng nhìn càng cuốn 😍`,
+    `Khoan nha, bối cảnh trong bài này nhìn quen quen, có phải đang chuẩn bị cho dự án mới không đó 👀`,
+    `Lượt tương tác tăng theo từng giây luôn, sức hút của ${artistName} chưa bao giờ giảm nhiệt.`,
+    `Năng lượng cực kỳ xịn, mong sớm thấy ${artistName} xuất hiện ở sự kiện lớn sắp tới!`,
+    `Chụp màn hình lưu lại ngay, vibe bài này đỉnh thực sự ✨`,
+  ];
+
+  const freshCount = 4 + (seed % 3);
+  const fresh: ShowbizPhoneComment[] = Array.from({ length: freshCount }, (_, i) => {
+    const p = pool[(seed + i * 2 + reloadNonce) % pool.length];
+    return {
+      id: `sb_ap_rl_${post.id}_${reloadNonce}_${i}_${now}`,
+      authorId: `fan_ap_${i}`,
+      authorName: p.name,
+      authorHandle: p.handle,
+      authorGroup: p.group,
+      authorBadge: p.badge,
+      likes: 35 + ((seed + i * 27 + reloadNonce * 13) % 420),
+      text: lines[(seed + i + reloadNonce) % lines.length],
+      createdAt: now - (freshCount - i) * 45_000,
+    };
+  });
+
+  // Giữ toàn bộ bình luận của Main lên đầu + ghép bình luận mới phía sau
+  const seen = new Set<string>();
+  const keptMc = existingMc.filter((c) => {
+    if (seen.has(c.id)) return false;
+    seen.add(c.id);
+    return true;
+  });
+  return [...keptMc, ...fresh].slice(0, 40);
 }
 
 export async function generateNewsThumbnailWithAi(
@@ -3552,9 +4009,15 @@ export function buildMusicReleaseStoryBridgePrompt(
   mcName: string,
   focus: 'release' | 'comments' = 'release',
 ): string {
-  const topComments = (release.comments || [])
-    .slice(0, 4)
-    .map((c) => `- ${c.authorName} (${c.badgeLabel || c.tone}): "${c.text}"`)
+  const releaseComments = release.comments || [];
+  const mcReleaseComments = releaseComments.filter((c) => c.isMc);
+  const audienceReleaseComments = releaseComments.filter((c) => !c.isMc);
+  const topComments = [...mcReleaseComments.slice(0, 2), ...audienceReleaseComments.slice(0, 4)]
+    .slice(0, 5)
+    .map(
+      (c) =>
+        `- ${c.authorName}${c.isMc ? ' [BÌNH LUẬN CHÍNH CHỦ CỦA MAIN]' : ` (${c.badgeLabel || c.tone})`}: "${c.text}"`,
+    )
     .join('\n');
 
   const featLabel = release.featuringArtist
@@ -3632,11 +4095,26 @@ export function buildTrendingStoryBridgePrompt(
   item: ShowbizTrendingItem,
   mcName: string,
 ): string {
+  const mcComments = (item.comments || []).filter((c) => c.isMc);
+  const mcCommentsBlock =
+    mcComments.length > 0
+      ? `BÌNH LUẬN CHÍNH CHỦ CỦA ${mcName.toUpperCase()} VỪA ĐĂNG DƯỚI VIDEO NÀY (Video ID: ${item.id} · Kênh: ${item.channelName} ${item.channelHandle} · Trending #${item.rank}):\n${mcComments
+          .slice(0, 3)
+          .map(
+            (c) =>
+              `- ${c.authorName} (${c.authorHandle}${c.storyTimeLabel ? ` · ${c.storyTimeLabel}` : ''}): "${c.text}"`,
+          )
+          .join('\n')}`
+      : '';
+
   return [
     `${mcName} lướt bảng Top Trending Video & Âm nhạc trên điện thoại và chú ý tới video đang đứng #${item.rank} Thịnh hành: "${item.title}" từ kênh ${item.channelName} (${item.channelHandle}) với ${formatCompactMediaCount(item.viewsCount)} lượt xem.`,
     item.summary ? `Tóm tắt nội dung: ${item.summary}` : '',
     item.storyReason ? `Lý do gây bão: ${item.storyReason}` : '',
-    `Hãy đưa diễn biến Top Trending này vào mạch truyện chính một cách tự nhiên, bám sát vị trí, cảm xúc và mối quan hệ hiện tại của ${mcName}.`,
+    mcCommentsBlock,
+    mcComments.length > 0
+      ? `Hãy đưa diễn biến Top Trending và bình luận cụ thể trên của ${mcName} vào mạch truyện chính; nếu cắt cảnh sang ${item.channelName} hoặc nghệ sĩ/nhóm liên quan đang xem YouTube/BXH, hãy để họ nhận ra và phản hồi trực tiếp đúng nội dung bình luận đó của ${mcName}.`
+      : `Hãy đưa diễn biến Top Trending này vào mạch truyện chính một cách tự nhiên, bám sát vị trí, cảm xúc và mối quan hệ hiện tại của ${mcName}.`,
   ]
     .filter(Boolean)
     .join('\n\n');

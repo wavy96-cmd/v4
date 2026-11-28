@@ -4,8 +4,10 @@ import {
   BookOpenCheck,
   Clock,
   Eye,
+  Heart,
   Loader2,
   MessageCircle,
+  MessageSquare,
   Newspaper,
   RefreshCw,
   Send,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react';
 import type {
   ArkState,
+  ShowbizMusicComment,
   ShowbizNewsArticle,
   ShowbizNewsCategory,
   ShowbizPhoneState,
@@ -25,8 +28,10 @@ import {
   buildNewsArticleStoryBridgePrompt,
   buildSharedNewsPostWithReactions,
   formatCompactMediaCount,
+  generateNewsArticleComments,
   generateNewsThumbnailWithAi,
   getStoryClockCompactLabel,
+  refreshNewsArticleCommentsPreservingMc,
   refreshShowbizNewsWithAi,
 } from '../utils/showbizMediaEngine';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
@@ -173,6 +178,13 @@ export const ShowbizNewsApp: React.FC<ShowbizNewsAppProps> = React.memo(
     const [sharedArticleIds, setSharedArticleIds] = useState<
       Record<string, boolean>
     >({});
+    const [newsCommentDraft, setNewsCommentDraft] = useState('');
+    const [reloadingNewsCommentsId, setReloadingNewsCommentsId] = useState<
+      string | null
+    >(null);
+    const [newsCommentReloadNonce, setNewsCommentReloadNonce] = useState<
+      Record<string, number>
+    >({});
 
     const filteredArticles = useMemo(() => {
       if (filter === 'all') return articles;
@@ -184,23 +196,168 @@ export const ShowbizNewsApp: React.FC<ShowbizNewsAppProps> = React.memo(
       return articles.find((a) => a.id === selectedArticleId) || null;
     }, [articles, selectedArticleId]);
 
+    const selectedArticleComments = useMemo<ShowbizMusicComment[]>(() => {
+      if (!selectedArticle) return [];
+      if (selectedArticle.comments && selectedArticle.comments.length > 0) {
+        return selectedArticle.comments;
+      }
+      return generateNewsArticleComments(state, selectedArticle, 0);
+    }, [selectedArticle, state]);
+
     const handleRefreshNews = async () => {
       if (refreshing) return;
       setRefreshing(true);
       try {
         const res = await refreshShowbizNewsWithAi(state, phone);
         if (res.ok) {
-          onUpdatePhone((prev) => ({
-            ...prev,
-            newsArticles: res.articles,
-            lastNewsUpdatedAt: Date.now(),
-          }));
+          onUpdatePhone((prev) => {
+            const prevArticles = prev.newsArticles || [];
+            const prevMcByKey = new Map<string, ShowbizMusicComment[]>();
+            for (const oldArt of prevArticles) {
+              const mcCm = (oldArt.comments || []).filter((c) => c.isMc);
+              if (mcCm.length === 0) continue;
+              prevMcByKey.set(oldArt.id, mcCm);
+              const hk = oldArt.headline.trim().toLowerCase();
+              if (hk) prevMcByKey.set(hk, mcCm);
+            }
+            const nextArticles = res.articles.map((art) => {
+              const matchedMc =
+                prevMcByKey.get(art.id) ||
+                prevMcByKey.get(art.headline.trim().toLowerCase());
+              if (!matchedMc || matchedMc.length === 0) return art;
+              const existing = art.comments || [];
+              const existingIds = new Set(existing.map((c) => c.id));
+              return {
+                ...art,
+                comments: [
+                  ...matchedMc.filter((c) => !existingIds.has(c.id)),
+                  ...existing,
+                ],
+              };
+            });
+            return {
+              ...prev,
+              newsArticles: nextArticles,
+              lastNewsUpdatedAt: Date.now(),
+              stateRevision: (prev.stateRevision || 0) + 1,
+            };
+          });
           setSelectedArticleId(null);
           onShowBanner?.(res.note, 'info');
         }
       } finally {
         setRefreshing(false);
       }
+    };
+
+    const handleReloadArticleComments = (article: ShowbizNewsArticle) => {
+      if (reloadingNewsCommentsId) return;
+      const nextNonce = (newsCommentReloadNonce[article.id] || 0) + 1;
+      setReloadingNewsCommentsId(article.id);
+      setNewsCommentReloadNonce((prev) => ({
+        ...prev,
+        [article.id]: nextNonce,
+      }));
+
+      let keptMcCount = 0;
+      let addedCount = 0;
+      onUpdatePhone((prev) => ({
+        ...prev,
+        newsArticles: (prev.newsArticles || []).map((a) => {
+          if (a.id !== article.id) return a;
+          const nextComments = refreshNewsArticleCommentsPreservingMc(
+            state,
+            a,
+            nextNonce,
+          );
+          keptMcCount = nextComments.filter((c) => c.isMc).length;
+          addedCount = Math.max(1, nextComments.length - keptMcCount);
+          return {
+            ...a,
+            comments: nextComments,
+            viewsCount: a.viewsCount + 120 + (nextNonce % 5) * 45,
+          };
+        }),
+        stateRevision: (prev.stateRevision || 0) + 1,
+      }));
+
+      window.setTimeout(() => {
+        setReloadingNewsCommentsId((cur) => (cur === article.id ? null : cur));
+      }, 260);
+      onShowBanner?.(
+        keptMcCount > 0
+          ? `Đã làm mới +${addedCount} bình luận độc giả (giữ nguyên ${keptMcCount} bình luận của bạn).`
+          : `Đã làm mới +${addedCount} bình luận độc giả mới nhất.`,
+        'info',
+      );
+    };
+
+    const handleAddArticleComment = (article: ShowbizNewsArticle) => {
+      const text = newsCommentDraft.trim();
+      if (!text) return;
+      const now = Date.now();
+      const mcComment: ShowbizMusicComment = {
+        id: `sb_news_mc_${now}`,
+        authorName: mc.name,
+        authorHandle: mc.handle,
+        tone: 'npc',
+        badgeLabel: 'Bạn',
+        text,
+        likes: 1,
+        likedByMc: true,
+        createdAt: now,
+        storyTimeLabel: getStoryClockCompactLabel(state),
+        isMc: true,
+      };
+      onUpdatePhone((prev) => ({
+        ...prev,
+        newsArticles: (prev.newsArticles || []).map((a) => {
+          if (a.id !== article.id) return a;
+          const existing =
+            a.comments && a.comments.length > 0
+              ? a.comments
+              : generateNewsArticleComments(state, a, 0);
+          const mcExisting = existing.filter((c) => c.isMc);
+          const audienceExisting = existing.filter((c) => !c.isMc);
+          return {
+            ...a,
+            comments: [mcComment, ...mcExisting, ...audienceExisting].slice(
+              0,
+              Math.max(30, mcExisting.length + 20),
+            ),
+          };
+        }),
+        stateRevision: (prev.stateRevision || 0) + 1,
+      }));
+      setNewsCommentDraft('');
+    };
+
+    const handleToggleLikeArticleComment = (
+      article: ShowbizNewsArticle,
+      commentId: string,
+    ) => {
+      onUpdatePhone((prev) => ({
+        ...prev,
+        newsArticles: (prev.newsArticles || []).map((a) => {
+          if (a.id !== article.id) return a;
+          const base =
+            a.comments && a.comments.length > 0
+              ? a.comments
+              : generateNewsArticleComments(state, a, 0);
+          return {
+            ...a,
+            comments: base.map((cm) =>
+              cm.id === commentId
+                ? {
+                    ...cm,
+                    likedByMc: !cm.likedByMc,
+                    likes: Math.max(0, cm.likes + (cm.likedByMc ? -1 : 1)),
+                  }
+                : cm,
+            ),
+          };
+        }),
+      }));
     };
 
     const handleGenerateArticleThumbnail = async (
@@ -499,6 +656,116 @@ export const ShowbizNewsApp: React.FC<ShowbizNewsAppProps> = React.memo(
               <BookOpenCheck className="h-4 w-4" />
               <span>Đưa bài báo này vào mạch truyện chính</span>
             </button>
+
+            {/* Reader Comments Section with Reload BL */}
+            <div className="space-y-2.5 border-t border-white/[0.08] pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-100">
+                  <MessageSquare className="h-3.5 w-3.5 text-amber-300" />
+                  <span>
+                    Bình luận độc giả ({selectedArticleComments.length})
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleReloadArticleComments(selectedArticle)}
+                  disabled={reloadingNewsCommentsId === selectedArticle.id}
+                  title="Làm mới bình luận độc giả (giữ nguyên bình luận của bạn)"
+                  className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[10.5px] font-semibold text-slate-100 ring-1 ring-inset ring-white/[0.1] transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+                >
+                  {reloadingNewsCommentsId === selectedArticle.id ? (
+                    <Loader2 className="h-3 w-3 animate-spin text-amber-300" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3 text-amber-300" />
+                  )}
+                  <span>Reload BL</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={newsCommentDraft}
+                  onChange={(e) => setNewsCommentDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddArticleComment(selectedArticle);
+                    }
+                  }}
+                  placeholder={`Viết bình luận bài báo dưới tên ${mc.name}...`}
+                  className="min-h-[36px] flex-1 rounded-xl bg-[#0a101d] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none focus:ring-amber-400/50"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleAddArticleComment(selectedArticle)}
+                  disabled={!newsCommentDraft.trim()}
+                  className="inline-flex h-[36px] shrink-0 items-center justify-center gap-1 rounded-xl bg-amber-500/24 px-3 text-xs font-semibold text-amber-100 ring-1 ring-inset ring-amber-400/40 hover:bg-amber-500/34 disabled:opacity-45"
+                  aria-label="Gửi bình luận bài báo"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Gửi</span>
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                {selectedArticleComments.map((cm) => (
+                  <div
+                    key={cm.id}
+                    className={`rounded-xl px-2.5 py-2 text-[11.5px] ${
+                      cm.isMc
+                        ? 'bg-sky-500/12 ring-1 ring-inset ring-sky-400/30'
+                        : 'bg-[#0a101d] ring-1 ring-inset ring-white/[0.05]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-1.5 text-[11px]">
+                          <span
+                            className={`font-bold ${
+                              cm.isMc ? 'text-sky-200' : 'text-slate-100'
+                            }`}
+                          >
+                            {cm.authorName}
+                          </span>
+                          <span className="text-slate-500">{cm.authorHandle}</span>
+                          {cm.badgeLabel && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                                cm.isMc
+                                  ? 'bg-sky-500/22 text-sky-200'
+                                  : 'bg-white/[0.07] text-slate-300'
+                              }`}
+                            >
+                              {cm.badgeLabel}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 leading-snug text-slate-200">
+                          {cm.text}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleToggleLikeArticleComment(selectedArticle, cm.id)
+                        }
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-semibold tabular-nums transition-colors ${
+                          cm.likedByMc
+                            ? 'bg-rose-500/18 text-rose-300'
+                            : 'text-slate-400 hover:bg-white/[0.06] hover:text-rose-300'
+                        }`}
+                      >
+                        <Heart
+                          className={`h-3 w-3 ${cm.likedByMc ? 'fill-rose-400' : ''}`}
+                        />
+                        <span>{formatCompactMediaCount(cm.likes)}</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </article>
         </div>
       );

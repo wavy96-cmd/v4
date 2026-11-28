@@ -42,7 +42,10 @@ import {
   generateSeededArtistProfilePosts,
   resolveShowbizArtistProfile,
 } from '../utils/showbizArtistProfile';
-import { formatCompactMediaCount } from '../utils/showbizMediaEngine';
+import {
+  formatCompactMediaCount,
+  refreshArtistProfilePostCommentsPreservingMc,
+} from '../utils/showbizMediaEngine';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
 import {
   buildCelebrityRelationshipStoryPrompt,
@@ -242,6 +245,10 @@ export const ShowbizArtistProfileView: React.FC<ShowbizArtistProfileViewProps> =
       {},
     );
     const [refreshNonce, setRefreshNonce] = useState(0);
+    const [reloadingPostId, setReloadingPostId] = useState<string | null>(null);
+    const [commentReloadNonceByPost, setCommentReloadNonceByPost] = useState<
+      Record<string, number>
+    >({});
     const [uploadingAvatar, setUploadingAvatar] = useState(false);
     const [fetchingRealAvatar, setFetchingRealAvatar] = useState(false);
     const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -545,6 +552,65 @@ export const ShowbizArtistProfileView: React.FC<ShowbizArtistProfileViewProps> =
         };
       });
       setCommentDrafts((prev) => ({ ...prev, [post.id]: '' }));
+    };
+
+    const handleReloadProfilePostComments = (post: ShowbizPhonePost) => {
+      if (reloadingPostId) return;
+      const nextNonce = (commentReloadNonceByPost[post.id] || 0) + 1;
+      setReloadingPostId(post.id);
+      setCommentReloadNonceByPost((prev) => ({
+        ...prev,
+        [post.id]: nextNonce,
+      }));
+
+      let keptMcCount = 0;
+      let addedCount = 0;
+      onUpdatePhone((prev) => {
+        const updatePostList = (list: ShowbizPhonePost[]) =>
+          list.map((p) => {
+            if (p.id !== post.id) return p;
+            const nextComments = refreshArtistProfilePostCommentsPreservingMc(
+              profile.name,
+              p,
+              nextNonce,
+            );
+            keptMcCount = nextComments.filter((c) => c.isMc).length;
+            addedCount = Math.max(1, nextComments.length - keptMcCount);
+            return {
+              ...p,
+              comments: nextComments,
+              likes: p.likes + 4 + (nextNonce % 9),
+            };
+          });
+
+        const nextFeedPosts = updatePostList(prev.posts || []);
+        const existingArtistList =
+          !profile.isMc && normKey ? prev.artistProfilePosts?.[normKey] : undefined;
+        const nextArtistMap =
+          existingArtistList && existingArtistList.some((p) => p.id === post.id)
+            ? {
+                ...(prev.artistProfilePosts || {}),
+                [normKey]: updatePostList(existingArtistList),
+              }
+            : prev.artistProfilePosts;
+
+        return {
+          ...prev,
+          posts: nextFeedPosts,
+          ...(nextArtistMap ? { artistProfilePosts: nextArtistMap } : {}),
+          stateRevision: (prev.stateRevision || 0) + 1,
+        };
+      });
+
+      window.setTimeout(() => {
+        setReloadingPostId((cur) => (cur === post.id ? null : cur));
+      }, 260);
+      onShowBanner?.(
+        keptMcCount > 0
+          ? `Đã làm mới +${addedCount} bình luận bài đăng (giữ nguyên ${keptMcCount} bình luận của bạn).`
+          : `Đã làm mới +${addedCount} bình luận mới nhất.`,
+        'info',
+      );
     };
 
     const handleBridgeProfileToStory = () => {
@@ -1068,6 +1134,26 @@ export const ShowbizArtistProfileView: React.FC<ShowbizArtistProfileViewProps> =
                     {/* Expandable Comments + Interactive Comment Composer */}
                     {isCommentsOpen && (
                       <div className="space-y-2 border-t border-white/[0.06] pt-2">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-semibold text-slate-300">
+                            Bình luận ({post.comments.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleReloadProfilePostComments(post)}
+                            disabled={reloadingPostId === post.id}
+                            title="Làm mới bình luận bài đăng (giữ nguyên bình luận của bạn)"
+                            className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[10.5px] font-semibold text-slate-100 ring-1 ring-inset ring-white/[0.1] transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+                          >
+                            {reloadingPostId === post.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin text-sky-300" />
+                            ) : (
+                              <RefreshCw className="h-3 w-3 text-sky-300" />
+                            )}
+                            <span>Reload BL</span>
+                          </button>
+                        </div>
+
                         <div className="flex items-center gap-1.5">
                           <input
                             type="text"

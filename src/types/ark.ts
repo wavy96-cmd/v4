@@ -1230,6 +1230,8 @@ export interface ShowbizNewsArticle {
   storyDateLabel?: string;
   /** Khóa ngày trong game dạng YYYY-MM-DD */
   storyDayKey?: string;
+  /** Bình luận của độc giả / cộng đồng mạng & Main dưới bài báo (lưu bền vững qua reload) */
+  comments?: ShowbizMusicComment[];
 }
 
 export interface ShowbizCreatorStats {
@@ -1364,8 +1366,31 @@ export interface ShowbizPhoneState {
   phoneNotifications?: ShowbizPhoneNotificationItem[];
   /** Các turnId đã quét hoạt động nhắn tin/comment NPC để không ghi trùng sau reload */
   processedPhoneActivityTurnIds?: string[];
+  /** Kho lưu trữ bền vững bình luận của Main (Wavy) trên các video YouTube Trending theo videoId/key để không bao giờ mất khi load lại Trend */
+  youtubeMcCommentsByVideoKey?: Record<string, ShowbizMusicComment[]>;
+  /** Lịch sử có cấu trúc các bình luận YouTube của Main (kèm ID/tiêu đề video, kênh/nghệ sĩ, thứ hạng BXH & mốc thời gian) để đồng bộ thẳng vào truyện & cắt cảnh NPC */
+  youtubeMcCommentHistory?: ShowbizYoutubeMcCommentActivity[];
   /** Số phiên bản state tăng dần để chống ghi đè ngược khi reload trên mobile */
   stateRevision?: number;
+}
+
+export interface ShowbizYoutubeMcCommentActivity {
+  id: string;
+  commentId: string;
+  source: 'trending' | 'music_release';
+  videoId: string;
+  videoTitle: string;
+  channelName: string;
+  channelHandle?: string;
+  videoRank?: number;
+  mcTrendingRank?: number;
+  mcTrendingTitle?: string;
+  commentText: string;
+  mcName: string;
+  mcHandle: string;
+  storyDateLabel?: string;
+  storyClockMinutes?: number;
+  createdAt: number;
 }
 
 export interface ShowbizRapidLikeEvent {
@@ -1570,6 +1595,8 @@ export interface ShowbizCelebrityRelationshipRecord {
   updatedAt: number;
   linkedPostId?: string;
   isBreakingToday?: boolean;
+  /** Bình luận MXH & bình luận của Main dưới bản tin đời tư / hẹn hò sao */
+  comments?: ShowbizMusicComment[];
 }
 
 export interface ShowbizPhoneToStoryEvent {

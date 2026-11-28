@@ -38,10 +38,12 @@ import type {
   ShowbizMusicRelease,
   ShowbizMusicReleaseType,
   ShowbizPhoneState,
+  ShowbizPhoneToStoryEvent,
   ShowbizTrendingCategory,
   ShowbizTrendingItem,
   ShowbizYoutubeChannelEntry,
   ShowbizYoutubeCreatorType,
+  ShowbizYoutubeMcCommentActivity,
 } from '../types/ark';
 import { hasImageGeneratorConfigured } from '../types/ark';
 import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
@@ -56,7 +58,10 @@ import {
   generateMusicFanReactionsWithAi,
   generateTrendingVideoComments,
   getStoryClockCompactLabel,
+  makeYoutubeVideoCommentKey,
+  mergePreservedMcCommentsIntoTrendingVideos,
   refreshShowbizTrendingWithAi,
+  refreshTrendingVideoCommentsPreservingMc,
   syncYoutubeSubLeaderboard,
 } from '../utils/showbizMediaEngine';
 import { getShowbizMcProfile, makeShowbizHandle } from '../utils/showbizPhone';
@@ -71,6 +76,7 @@ import {
   SHOWBIZ_MUSIC_GENRE_LABELS,
   SHOWBIZ_MUSIC_GENRES,
 } from '../utils/showbizMusicGenres';
+import { getStoryClockStamp } from '../utils/storyClock';
 import { useScrollActiveTabIntoView } from '../utils/useScrollActiveTabIntoView';
 import { VirtualList } from './VirtualList';
 
@@ -533,20 +539,62 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
       try {
         const res = await refreshShowbizTrendingWithAi(state, phone);
         if (res.ok) {
+          let preservedCount = 0;
+          let remappedOpenId: string | null = null;
           onUpdatePhone((prev) => {
             const synced = syncYoutubeSubLeaderboard(state, prev, {
               nudgeRivals: true,
             });
+            const merged = mergePreservedMcCommentsIntoTrendingVideos(
+              prev.trendingVideos && prev.trendingVideos.length > 0
+                ? prev.trendingVideos
+                : trendingItems,
+              res.items,
+              prev.youtubeMcCommentsByVideoKey,
+            );
+            preservedCount = merged.preservedMcCommentCount;
+
+            if (openTrendingCommentsId) {
+              const prevOpenVideo = (
+                prev.trendingVideos && prev.trendingVideos.length > 0
+                  ? prev.trendingVideos
+                  : trendingItems
+              ).find((v) => v.id === openTrendingCommentsId);
+              if (prevOpenVideo) {
+                const openKey = makeYoutubeVideoCommentKey(prevOpenVideo);
+                const matched = merged.mergedVideos.find(
+                  (v) =>
+                    v.id === prevOpenVideo.id ||
+                    (prevOpenVideo.releaseId &&
+                      v.releaseId === prevOpenVideo.releaseId) ||
+                    makeYoutubeVideoCommentKey(v) === openKey,
+                );
+                if (matched) {
+                  remappedOpenId = matched.id;
+                }
+              }
+            }
+
             return {
               ...prev,
-              trendingVideos: res.items,
+              trendingVideos: merged.mergedVideos,
+              youtubeMcCommentsByVideoKey: merged.nextArchive,
               lastTrendingUpdatedAt: Date.now(),
               creatorStats: synced.creatorStats,
               youtubeSubLeaderboard: synced.leaderboard,
               lastYoutubeBoardUpdatedAt: synced.updatedAt,
+              stateRevision: (prev.stateRevision || 0) + 1,
             };
           });
-          onShowBanner?.(res.note, 'info');
+          if (remappedOpenId && remappedOpenId !== openTrendingCommentsId) {
+            setOpenTrendingCommentsId(remappedOpenId);
+          }
+          onShowBanner?.(
+            preservedCount > 0
+              ? `${res.note} (Đã giữ nguyên ${preservedCount} bình luận của bạn)`
+              : res.note,
+            'info',
+          );
         }
       } finally {
         setRefreshingTrending(false);
@@ -619,6 +667,8 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
     const subTabsRef = useScrollActiveTabIntoView(subTab);
     const [openTrendingCommentsId, setOpenTrendingCommentsId] = useState<string | null>(null);
     const [trendingCommentDrafts, setTrendingCommentDrafts] = useState<Record<string, string>>({});
+    const [reloadingTrendingCommentsId, setReloadingTrendingCommentsId] = useState<string | null>(null);
+    const [trendingCommentReloadNonce, setTrendingCommentReloadNonce] = useState<Record<string, number>>({});
 
     const handleToggleTrendingComments = useCallback(
       (item: ShowbizTrendingItem) => {
@@ -626,24 +676,44 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
           const nextOpen = prevOpen === item.id ? null : item.id;
           if (nextOpen && (!item.comments || item.comments.length === 0)) {
             const generated = generateTrendingVideoComments(state, phone, item);
-            onUpdatePhone((prev) => ({
-              ...prev,
-              trendingVideos: (prev.trendingVideos && prev.trendingVideos.length > 0
-                ? prev.trendingVideos
-                : trendingItems
-              ).map((v) =>
-                v.id === item.id
-                  ? {
-                      ...v,
-                      comments:
-                        v.comments && v.comments.length > 0
-                          ? v.comments
-                          : generated,
-                      commentsCount: Math.max(v.commentsCount, generated.length),
-                    }
-                  : v,
-              ),
-            }));
+            const canonicalKey = makeYoutubeVideoCommentKey(item);
+            onUpdatePhone((prev) => {
+              const archive = prev.youtubeMcCommentsByVideoKey || {};
+              const archivedMc = [
+                ...(archive[item.id] || []),
+                ...(item.releaseId ? archive[`rel::${item.releaseId}`] || [] : []),
+                ...(canonicalKey ? archive[canonicalKey] || [] : []),
+              ].filter((c) => c && c.isMc);
+              const dedupMc: ShowbizMusicComment[] = [];
+              const seen = new Set<string>();
+              for (const c of archivedMc) {
+                const k = c.id || `${c.text}::${c.createdAt}`;
+                if (seen.has(k)) continue;
+                seen.add(k);
+                dedupMc.push(c);
+              }
+              return {
+                ...prev,
+                trendingVideos: (prev.trendingVideos && prev.trendingVideos.length > 0
+                  ? prev.trendingVideos
+                  : trendingItems
+                ).map((v) => {
+                  if (v.id !== item.id) return v;
+                  const baseList =
+                    v.comments && v.comments.length > 0
+                      ? v.comments
+                      : generated;
+                  const existingIds = new Set(baseList.map((c) => c.id));
+                  const restoredMc = dedupMc.filter((c) => !existingIds.has(c.id));
+                  const combined = [...restoredMc, ...baseList];
+                  return {
+                    ...v,
+                    comments: combined,
+                    commentsCount: Math.max(v.commentsCount, combined.length),
+                  };
+                }),
+              };
+            });
           }
           return nextOpen;
         });
@@ -656,6 +726,8 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
         const draft = (trendingCommentDrafts[item.id] || '').trim();
         if (!draft) return;
         const now = Date.now();
+        const clockStamp = getStoryClockStamp(state.memory?.storyClock);
+        const timeLabel = getStoryClockCompactLabel(state) || clockStamp.dateLabel;
         const newComment: ShowbizMusicComment = {
           id: `sb_tr_mc_${now}`,
           authorName: mc.name,
@@ -666,27 +738,197 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
           likes: 1,
           likedByMc: true,
           createdAt: now,
-          storyTimeLabel: getStoryClockCompactLabel(state),
+          storyTimeLabel: timeLabel,
           isMc: true,
         };
-        onUpdatePhone((prev) => ({
-          ...prev,
-          trendingVideos: (prev.trendingVideos && prev.trendingVideos.length > 0
-            ? prev.trendingVideos
-            : trendingItems
-          ).map((v) =>
-            v.id === item.id
+        const canonicalKey = makeYoutubeVideoCommentKey(item);
+        onUpdatePhone((prev) => {
+          const baseVideos =
+            prev.trendingVideos && prev.trendingVideos.length > 0
+              ? prev.trendingVideos
+              : trendingItems;
+          const nextArchive: Record<string, ShowbizMusicComment[]> = {
+            ...(prev.youtubeMcCommentsByVideoKey || {}),
+          };
+          const archiveKeys = [
+            item.id,
+            ...(item.releaseId ? [`rel::${item.releaseId}`] : []),
+            ...(canonicalKey ? [canonicalKey] : []),
+          ];
+          for (const key of archiveKeys) {
+            const cur = nextArchive[key] || [];
+            nextArchive[key] = [
+              newComment,
+              ...cur.filter((c) => c.id !== newComment.id),
+            ].slice(0, 24);
+          }
+
+          const mcTrendingItem = baseVideos.find(
+            (v) => v.isMcRelated && v.id !== item.id,
+          );
+          const activityRecord: ShowbizYoutubeMcCommentActivity = {
+            id: `yt_mc_act_${now}`,
+            commentId: newComment.id,
+            source: 'trending',
+            videoId: item.id,
+            videoTitle: item.title,
+            channelName: item.channelName,
+            channelHandle: item.channelHandle,
+            videoRank: item.rank,
+            ...(mcTrendingItem
               ? {
-                  ...v,
-                  comments: [newComment, ...(v.comments || [])].slice(0, 40),
-                  commentsCount: v.commentsCount + 1,
+                  mcTrendingRank: mcTrendingItem.rank,
+                  mcTrendingTitle: mcTrendingItem.title,
                 }
-              : v,
-          ),
-        }));
+              : {}),
+            commentText: draft,
+            mcName: mc.name,
+            mcHandle: mc.handle,
+            storyDateLabel: clockStamp.dateLabel || timeLabel,
+            storyClockMinutes: clockStamp.clockMinutes,
+            createdAt: now,
+          };
+
+          const mcRankContext = mcTrendingItem
+            ? ` (trong khi ${mc.name} đang ở Top #${mcTrendingItem.rank} Trending với "${mcTrendingItem.title}")`
+            : '';
+          const storySyncEvent: ShowbizPhoneToStoryEvent = {
+            id: `p2s_yt_cm_${now}`,
+            kind: 'social',
+            summary: `${mc.name} (${mc.handle}) bình luận YouTube dưới video Top #${item.rank} Trending "${item.title}" [ID:${item.id}] của ${item.channelName} (${item.channelHandle})${mcRankContext}: "${draft}"`,
+            storyDateLabel: clockStamp.dateLabel || timeLabel,
+            storyClockMinutes: clockStamp.clockMinutes,
+            createdAt: now,
+          };
+
+          return {
+            ...prev,
+            trendingVideos: baseVideos.map((v) => {
+              if (v.id !== item.id) return v;
+              const existing = v.comments || [];
+              const mcExisting = existing.filter((c) => c.isMc && c.id !== newComment.id);
+              const audienceExisting = existing.filter((c) => !c.isMc);
+              const nextComments = [
+                newComment,
+                ...mcExisting,
+                ...audienceExisting,
+              ].slice(0, Math.max(40, mcExisting.length + 25));
+              return {
+                ...v,
+                comments: nextComments,
+                commentsCount: Math.max(v.commentsCount + 1, nextComments.length),
+              };
+            }),
+            youtubeMcCommentsByVideoKey: nextArchive,
+            youtubeMcCommentHistory: [
+              activityRecord,
+              ...(prev.youtubeMcCommentHistory || []).filter(
+                (a) => a.commentId !== newComment.id,
+              ),
+            ].slice(0, 36),
+            recentPhoneToStoryEvents: [
+              storySyncEvent,
+              ...(prev.recentPhoneToStoryEvents || []),
+            ].slice(0, 24),
+            stateRevision: (prev.stateRevision || 0) + 1,
+          };
+        });
         setTrendingCommentDrafts((prev) => ({ ...prev, [item.id]: '' }));
+        onShowBanner?.(
+          `Đã đăng bình luận YouTube trên video của ${item.channelName} và đồng bộ vào ngữ cảnh truyện & cắt cảnh NPC.`,
+          'info',
+        );
       },
-      [mc.handle, mc.name, onUpdatePhone, state, trendingCommentDrafts, trendingItems],
+      [
+        mc.handle,
+        mc.name,
+        onShowBanner,
+        onUpdatePhone,
+        state,
+        trendingCommentDrafts,
+        trendingItems,
+      ],
+    );
+
+    const handleReloadTrendingVideoComments = useCallback(
+      (item: ShowbizTrendingItem) => {
+        if (reloadingTrendingCommentsId) return;
+        const nextNonce = (trendingCommentReloadNonce[item.id] || 0) + 1;
+        setReloadingTrendingCommentsId(item.id);
+        setTrendingCommentReloadNonce((prev) => ({
+          ...prev,
+          [item.id]: nextNonce,
+        }));
+        const canonicalKey = makeYoutubeVideoCommentKey(item);
+
+        let keptMcCount = 0;
+        let freshCount = 0;
+        onUpdatePhone((prev) => {
+          const baseVideos =
+            prev.trendingVideos && prev.trendingVideos.length > 0
+              ? prev.trendingVideos
+              : trendingItems;
+          const archive = prev.youtubeMcCommentsByVideoKey || {};
+          const archivedMc = [
+            ...(archive[item.id] || []),
+            ...(item.releaseId ? archive[`rel::${item.releaseId}`] || [] : []),
+            ...(canonicalKey ? archive[canonicalKey] || [] : []),
+          ].filter((c) => c && c.isMc);
+
+          const nextArchive: Record<string, ShowbizMusicComment[]> = { ...archive };
+          const nextVideos = baseVideos.map((v) => {
+            if (v.id !== item.id) return v;
+            const res = refreshTrendingVideoCommentsPreservingMc(
+              state,
+              prev,
+              v,
+              nextNonce,
+              archivedMc,
+            );
+            keptMcCount = res.preservedMcCount;
+            freshCount = res.addedAudienceCount;
+            const mcOnly = res.comments.filter((c) => c.isMc);
+            if (mcOnly.length > 0) {
+              nextArchive[v.id] = mcOnly;
+              if (v.releaseId) nextArchive[`rel::${v.releaseId}`] = mcOnly;
+              if (canonicalKey) nextArchive[canonicalKey] = mcOnly;
+            }
+            return {
+              ...v,
+              comments: res.comments,
+              commentsCount: Math.max(
+                v.commentsCount + Math.max(1, Math.round(freshCount * 2)),
+                res.comments.length,
+              ),
+            };
+          });
+
+          return {
+            ...prev,
+            trendingVideos: nextVideos,
+            youtubeMcCommentsByVideoKey: nextArchive,
+            stateRevision: (prev.stateRevision || 0) + 1,
+          };
+        });
+
+        window.setTimeout(() => {
+          setReloadingTrendingCommentsId((cur) => (cur === item.id ? null : cur));
+        }, 260);
+        onShowBanner?.(
+          keptMcCount > 0
+            ? `Đã làm mới +${freshCount} bình luận video (giữ nguyên ${keptMcCount} bình luận của bạn).`
+            : `Đã làm mới +${freshCount} bình luận khán giả mới nhất.`,
+          'info',
+        );
+      },
+      [
+        onShowBanner,
+        onUpdatePhone,
+        reloadingTrendingCommentsId,
+        state,
+        trendingCommentReloadNonce,
+        trendingItems,
+      ],
     );
 
     const handleToggleLikeTrendingComment = useCallback(
@@ -982,6 +1224,15 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
             const nextViews = r.viewsCount + res.deltaViews;
             const nextLikes = r.likesCount + res.deltaLikes;
             const nextShares = r.sharesCount + res.deltaShares;
+            const existingComments = r.comments || [];
+            const keptMcComments = existingComments.filter((c) => c.isMc);
+            const otherExisting = existingComments.filter((c) => !c.isMc);
+            const mergedComments = [
+              ...keptMcComments,
+              ...res.newComments,
+              ...otherExisting,
+            ].slice(0, Math.max(80, keptMcComments.length + 60));
+
             updatedTrack = {
               ...r,
               viewsCount: nextViews,
@@ -989,7 +1240,7 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
               sharesCount: nextShares,
               trendingRank: res.trendingRank ?? r.trendingRank,
               fanBuzzSummary: res.fanBuzzSummary || r.fanBuzzSummary,
-              comments: [...res.newComments, ...(r.comments || [])].slice(0, 80),
+              comments: mergedComments,
               lastRefreshedAt: now,
             };
             return updatedTrack;
@@ -1225,8 +1476,11 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
     const handleSubmitMcReply = (release: ShowbizMusicRelease) => {
       const text = (replyDrafts[release.id] || '').trim();
       if (!text) return;
+      const now = Date.now();
+      const clockStamp = getStoryClockStamp(state.memory?.storyClock);
+      const timeLabel = storyClockLabel || clockStamp.dateLabel;
       const mcComment: ShowbizMusicComment = {
-        id: `sb_mc_self_${Date.now()}`,
+        id: `sb_mc_self_${now}`,
         authorName: release.artistName || mc.name,
         authorHandle: release.artistHandle || mc.handle,
         tone: 'npc',
@@ -1234,9 +1488,35 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
         text,
         likes: 1,
         likedByMc: true,
-        createdAt: Date.now(),
-        storyTimeLabel: storyClockLabel,
+        createdAt: now,
+        storyTimeLabel: timeLabel,
         isMc: true,
+      };
+      const activityRecord: ShowbizYoutubeMcCommentActivity = {
+        id: `yt_mc_rel_act_${now}`,
+        commentId: mcComment.id,
+        source: 'music_release',
+        videoId: release.id,
+        videoTitle: release.featuringArtist
+          ? `${release.title} (ft. ${release.featuringArtist})`
+          : release.title,
+        channelName: release.featuringArtist || release.artistName || mc.name,
+        channelHandle: release.artistHandle || mc.handle,
+        ...(release.trendingRank ? { videoRank: release.trendingRank } : {}),
+        commentText: text,
+        mcName: mc.name,
+        mcHandle: mc.handle,
+        storyDateLabel: clockStamp.dateLabel || timeLabel,
+        storyClockMinutes: clockStamp.clockMinutes,
+        createdAt: now,
+      };
+      const storySyncEvent: ShowbizPhoneToStoryEvent = {
+        id: `p2s_yt_rel_cm_${now}`,
+        kind: 'social',
+        summary: `${mc.name} (${mc.handle}) bình luận YouTube dưới sản phẩm "${activityRecord.videoTitle}" [ID:${release.id}]: "${text}"`,
+        storyDateLabel: clockStamp.dateLabel || timeLabel,
+        storyClockMinutes: clockStamp.clockMinutes,
+        createdAt: now,
       };
       onUpdatePhone((prev) => ({
         ...prev,
@@ -1245,6 +1525,17 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
             ? { ...r, comments: [mcComment, ...(r.comments || [])].slice(0, 80) }
             : r,
         ),
+        youtubeMcCommentHistory: [
+          activityRecord,
+          ...(prev.youtubeMcCommentHistory || []).filter(
+            (a) => a.commentId !== mcComment.id,
+          ),
+        ].slice(0, 36),
+        recentPhoneToStoryEvents: [
+          storySyncEvent,
+          ...(prev.recentPhoneToStoryEvents || []),
+        ].slice(0, 24),
+        stateRevision: (prev.stateRevision || 0) + 1,
       }));
       setReplyDrafts((prev) => ({ ...prev, [release.id]: '' }));
     };
@@ -1655,17 +1946,33 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                     {/* Expandable ShowbizTube Video Comments Drawer */}
                     {openTrendingCommentsId === item.id && (
                       <div className="mt-2.5 space-y-2.5 rounded-xl border border-white/[0.08] bg-[#0a101d] p-2.5">
-                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <span className="font-bold text-slate-100">
                             Bình luận khán giả ({(item.comments || []).length})
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => setOpenTrendingCommentsId(null)}
-                            className="text-[11px] font-medium text-slate-400 hover:text-slate-200"
-                          >
-                            Thu gọn
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleReloadTrendingVideoComments(item)}
+                              disabled={reloadingTrendingCommentsId === item.id}
+                              title="Làm mới bình luận video (giữ nguyên bình luận của bạn)"
+                              className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[10.5px] font-semibold text-slate-100 ring-1 ring-inset ring-white/[0.1] transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+                            >
+                              {reloadingTrendingCommentsId === item.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin text-rose-300" />
+                              ) : (
+                                <RefreshCw className="h-3 w-3 text-rose-300" />
+                              )}
+                              <span>Reload BL</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setOpenTrendingCommentsId(null)}
+                              className="text-[11px] font-medium text-slate-400 hover:text-slate-200"
+                            >
+                              Thu gọn
+                            </button>
+                          </div>
                         </div>
 
                         {/* Player Comment Input */}
@@ -2914,6 +3221,25 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
 
                     {/* Fan Comments Filter Controls */}
                     <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-bold text-slate-100">
+                          Bình luận khán giả ({(selectedRelease.comments || []).length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleRefreshTrackFanComments(selectedRelease)}
+                          disabled={refreshingReleaseId === selectedRelease.id}
+                          title="Làm mới bình luận bài nhạc (giữ nguyên bình luận của bạn)"
+                          className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[10.5px] font-semibold text-slate-100 ring-1 ring-inset ring-white/[0.1] transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+                        >
+                          {refreshingReleaseId === selectedRelease.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin text-rose-300" />
+                          ) : (
+                            <RefreshCw className="h-3 w-3 text-rose-300" />
+                          )}
+                          <span>Reload bình luận</span>
+                        </button>
+                      </div>
                       <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5">
                         {(
                           [

@@ -26,6 +26,7 @@ import {
 } from './showbizEconomy';
 import {
   formatCompactMediaCount,
+  mergePreservedMcCommentsIntoTrendingVideos,
   syncYoutubeSubLeaderboard,
 } from './showbizMediaEngine';
 import { getShowbizMcProfile } from './showbizPhone';
@@ -38,7 +39,10 @@ import {
   formatInGameRelativeTime,
   getStoryClockStamp,
 } from './storyClock';
-import { processPendingRapidLikesIntoThreads } from './showbizThreadsEngine';
+import {
+  ensureStarterThreadsFeed,
+  processPendingRapidLikesIntoThreads,
+} from './showbizThreadsEngine';
 import {
   advanceShowbizBeefsByStoryClock,
   computeActiveBeefFameMultiplier,
@@ -1127,13 +1131,27 @@ export function syncShowbizEcosystemFull(
       ? [...newPosts, ...(phone.posts || [])].slice(0, 80)
       : phone.posts;
 
+  const mergedSyncedTrending = syncedTrendingVideos
+    ? mergePreservedMcCommentsIntoTrendingVideos(
+        phone.trendingVideos,
+        syncedTrendingVideos,
+        phone.youtubeMcCommentsByVideoKey,
+      )
+    : null;
+
   const intermediatePhone: ShowbizPhoneState = {
     ...phone,
     activeRegion: region,
     economy: nextEconomy,
     musicReleases: updatedReleases,
     distributionHistory: updatedDistHistory,
-    ...(syncedTrendingVideos ? { trendingVideos: syncedTrendingVideos, lastTrendingUpdatedAt: now } : {}),
+    ...(mergedSyncedTrending
+      ? {
+          trendingVideos: mergedSyncedTrending.mergedVideos,
+          youtubeMcCommentsByVideoKey: mergedSyncedTrending.nextArchive,
+          lastTrendingUpdatedAt: now,
+        }
+      : {}),
     ...(storyAchievements.length > 0 ? { storyChartAchievements: storyAchievements } : {}),
     creatorStats: nextCreatorStats,
     newsArticles: mergedNews,
@@ -1717,12 +1735,25 @@ export function syncShowbizPhoneWithStoryClockAndState(
     }
   }
 
+  const mergedClockTrending = nextTrendingVideos
+    ? mergePreservedMcCommentsIntoTrendingVideos(
+        phone.trendingVideos,
+        nextTrendingVideos,
+        phone.youtubeMcCommentsByVideoKey,
+      )
+    : null;
+
   let nextPhone: ShowbizPhoneState = {
     ...phone,
     posts: nextPosts,
     newsArticles: nextNews,
     ...(syncedEconomy ? { economy: syncedEconomy } : {}),
-    ...(nextTrendingVideos ? { trendingVideos: nextTrendingVideos } : {}),
+    ...(mergedClockTrending
+      ? {
+          trendingVideos: mergedClockTrending.mergedVideos,
+          youtubeMcCommentsByVideoKey: mergedClockTrending.nextArchive,
+        }
+      : {}),
     ...(extractedAchievements.length > 0
       ? { storyChartAchievements: extractedAchievements }
       : {}),
@@ -1741,6 +1772,16 @@ export function syncShowbizPhoneWithStoryClockAndState(
     );
     if (threadsRes.spawnedPosts.length > 0) {
       nextPhone = threadsRes.nextPhone;
+    }
+  }
+
+  if ((nextPhone.threadsPosts || []).length < 5) {
+    const seededThreads = ensureStarterThreadsFeed(state, nextPhone);
+    if (seededThreads.changed) {
+      nextPhone = {
+        ...nextPhone,
+        threadsPosts: seededThreads.posts,
+      };
     }
   }
 
@@ -3347,6 +3388,22 @@ export function syncCelebrityRelationshipsWithWorld(
 
     if (evolved) {
       const k = normalizeMatchKey(evolved.artistName);
+      const prevRec = existingMap.get(k);
+      if (prevRec?.comments && prevRec.comments.length > 0) {
+        const evolvedComments = evolved.comments || [];
+        const existingIds = new Set(evolvedComments.map((c) => c.id));
+        const preservedComments = prevRec.comments.filter(
+          (c) => !existingIds.has(c.id),
+        );
+        evolved = {
+          ...evolved,
+          comments: [
+            ...preservedComments.filter((c) => c.isMc),
+            ...evolvedComments,
+            ...preservedComments.filter((c) => !c.isMc),
+          ].slice(0, 30),
+        };
+      }
       existingMap.set(k, evolved);
       seenSet.add(
         makeRelationshipGossipKey(evolved.artistName, evolved.status, currentDayKey),

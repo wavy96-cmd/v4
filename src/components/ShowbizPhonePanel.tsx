@@ -81,10 +81,12 @@ import type {
   ArkState,
   MemoryManagerConfig,
   ShowbizAccountType,
+  ShowbizCelebrityRelationshipRecord,
   ShowbizCelebrityRelationshipStatus,
   ShowbizCommentGroup,
   ShowbizContractItem,
   ShowbizEconomyState,
+  ShowbizMusicComment,
   ShowbizPhoneApiConfig,
   ShowbizPhoneContact,
   ShowbizPhoneGroup,
@@ -142,6 +144,9 @@ import {
 } from '../utils/showbizEconomy';
 import {
   formatCompactMediaCount,
+  generateCelebrityRelationshipComments,
+  getStoryClockCompactLabel,
+  refreshCelebrityRelationshipCommentsPreservingMc,
   syncYoutubeSubLeaderboard,
 } from '../utils/showbizMediaEngine';
 import {
@@ -1787,6 +1792,25 @@ const ShowbizSocialPostRow = React.memo(function ShowbizSocialPostRow({
       {/* Multi-source Comments */}
       {post.comments.length > 0 && (
         <div className="space-y-2 rounded-xl bg-[#0d1524]/90 p-2.5 ring-1 ring-white/[0.05]">
+          <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-1.5 text-[11px]">
+            <span className="font-semibold text-slate-300">
+              Bình luận ({post.comments.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => onRefreshInteractions(post)}
+              disabled={isReacting}
+              title="Làm mới bình luận bài đăng (giữ nguyên bình luận của bạn)"
+              className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[10.5px] font-semibold text-slate-100 ring-1 ring-inset ring-white/[0.1] transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+            >
+              {isReacting ? (
+                <Loader2 className="h-3 w-3 animate-spin text-sky-300" />
+              ) : (
+                <RefreshCw className="h-3 w-3 text-sky-300" />
+              )}
+              <span>Reload BL</span>
+            </button>
+          </div>
           {post.comments.map((cm) => {
             const group = cm.isMc ? 'mc' : cm.authorGroup || 'netizen';
             const badgeText = cm.isMc
@@ -2444,6 +2468,139 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       }
     },
     [onShowBanner, onUpdatePhone, state],
+  );
+
+  const [openCelebRelCommentsId, setOpenCelebRelCommentsId] = useState<
+    string | null
+  >(null);
+  const [celebRelCommentDrafts, setCelebRelCommentDrafts] = useState<
+    Record<string, string>
+  >({});
+  const [reloadingCelebRelId, setReloadingCelebRelId] = useState<string | null>(
+    null,
+  );
+  const [celebRelReloadNonce, setCelebRelReloadNonce] = useState<
+    Record<string, number>
+  >({});
+
+  const handleToggleCelebRelComments = useCallback(
+    (rec: ShowbizCelebrityRelationshipRecord) => {
+      setOpenCelebRelCommentsId((prevOpen) => {
+        const nextOpen = prevOpen === rec.id ? null : rec.id;
+        if (nextOpen && (!rec.comments || rec.comments.length === 0)) {
+          const seeded = generateCelebrityRelationshipComments(state, rec, 0);
+          onUpdatePhone((prev) => ({
+            ...prev,
+            celebrityRelationships: (prev.celebrityRelationships || []).map(
+              (r) =>
+                r.id === rec.id
+                  ? {
+                      ...r,
+                      comments:
+                        r.comments && r.comments.length > 0
+                          ? r.comments
+                          : seeded,
+                    }
+                  : r,
+            ),
+            stateRevision: (prev.stateRevision || 0) + 1,
+          }));
+        }
+        return nextOpen;
+      });
+    },
+    [onUpdatePhone, state],
+  );
+
+  const handleReloadCelebRelComments = useCallback(
+    (rec: ShowbizCelebrityRelationshipRecord) => {
+      if (reloadingCelebRelId) return;
+      const nextNonce = (celebRelReloadNonce[rec.id] || 0) + 1;
+      setReloadingCelebRelId(rec.id);
+      setCelebRelReloadNonce((prev) => ({ ...prev, [rec.id]: nextNonce }));
+
+      let keptMcCount = 0;
+      let addedCount = 0;
+      onUpdatePhone((prev) => ({
+        ...prev,
+        celebrityRelationships: (prev.celebrityRelationships || []).map((r) => {
+          if (r.id !== rec.id) return r;
+          const nextComments = refreshCelebrityRelationshipCommentsPreservingMc(
+            state,
+            r,
+            nextNonce,
+          );
+          keptMcCount = nextComments.filter((c) => c.isMc).length;
+          addedCount = Math.max(1, nextComments.length - keptMcCount);
+          return {
+            ...r,
+            comments: nextComments,
+          };
+        }),
+        stateRevision: (prev.stateRevision || 0) + 1,
+      }));
+      setOpenCelebRelCommentsId(rec.id);
+      window.setTimeout(() => {
+        setReloadingCelebRelId((cur) => (cur === rec.id ? null : cur));
+      }, 260);
+      onShowBanner?.(
+        keptMcCount > 0
+          ? `Đã làm mới +${addedCount} bình luận tin đời tư sao (giữ nguyên ${keptMcCount} bình luận của bạn).`
+          : `Đã làm mới +${addedCount} bình luận tin đời tư sao mới nhất.`,
+        'info',
+      );
+    },
+    [
+      celebRelReloadNonce,
+      onShowBanner,
+      onUpdatePhone,
+      reloadingCelebRelId,
+      state,
+    ],
+  );
+
+  const handleAddCelebRelComment = useCallback(
+    (rec: ShowbizCelebrityRelationshipRecord) => {
+      const text = (celebRelCommentDrafts[rec.id] || '').trim();
+      if (!text) return;
+      const now = Date.now();
+      const mcComment: ShowbizMusicComment = {
+        id: `sb_rel_mc_${now}`,
+        authorName: mcProfile.name,
+        authorHandle: mcProfile.handle,
+        tone: 'npc',
+        badgeLabel: 'Bạn',
+        text,
+        likes: 1,
+        likedByMc: true,
+        createdAt: now,
+        storyTimeLabel: getStoryClockCompactLabel(state),
+        isMc: true,
+      };
+      onUpdatePhone((prev) => ({
+        ...prev,
+        celebrityRelationships: (prev.celebrityRelationships || []).map((r) => {
+          if (r.id !== rec.id) return r;
+          const existing =
+            r.comments && r.comments.length > 0
+              ? r.comments
+              : generateCelebrityRelationshipComments(state, r, 0);
+          const mcExisting = existing.filter((c) => c.isMc);
+          const audienceExisting = existing.filter((c) => !c.isMc);
+          return {
+            ...r,
+            comments: [mcComment, ...mcExisting, ...audienceExisting].slice(
+              0,
+              Math.max(30, mcExisting.length + 20),
+            ),
+          };
+        }),
+        stateRevision: (prev.stateRevision || 0) + 1,
+      }));
+      setCelebRelCommentDrafts((prev) => ({ ...prev, [rec.id]: '' }));
+      setOpenCelebRelCommentsId(rec.id);
+    },
+    [celebRelCommentDrafts, mcProfile.handle, mcProfile.name, onUpdatePhone, state],
   );
 
   // Auto-sync chart superstars into DM "Người lạ/Page" asynchronously after shell renders
@@ -5534,9 +5691,10 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         posts: prev.posts.map((p) => {
           if (p.id !== post.id) return p;
           const keptMcComments = (p.comments || []).filter((c) => c.isMc);
+          const existingOtherComments = (p.comments || []).filter((c) => !c.isMc);
           const nextComments = res.replaceNpcComments
-            ? [...(res.comments || []), ...keptMcComments]
-            : [...p.comments, ...(res.comments || [])];
+            ? [...keptMcComments, ...(res.comments || [])]
+            : [...keptMcComments, ...(res.comments || []), ...existingOtherComments];
           return {
             ...p,
             // Bảo toàn tuyệt đối imageData & nội dung gốc của bài đăng
@@ -9341,13 +9499,27 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                                     : 'MXH Showbiz'}{' '}
                                 · {rec.storyDateLabel || 'Mốc hiện tại'}
                               </span>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleCelebRelComments(rec)}
+                                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold transition-colors ${
+                                    openCelebRelCommentsId === rec.id
+                                      ? 'bg-rose-500/22 text-rose-100 ring-1 ring-inset ring-rose-400/35'
+                                      : 'bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
+                                  }`}
+                                >
+                                  <MessageSquare className="h-2.5 w-2.5 shrink-0" />
+                                  <span>
+                                    Bình luận ({rec.comments?.length || 4})
+                                  </span>
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() =>
                                     handlePublishCelebrityRelationshipToFeed(rec.id)
                                   }
-                                  className="inline-flex items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 text-[10px] font-semibold text-slate-200 hover:bg-white/[0.1]"
+                                  className="inline-flex min-h-[28px] items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 text-[10px] font-semibold text-slate-200 hover:bg-white/[0.1]"
                                 >
                                   <Share2 className="h-2.5 w-2.5 shrink-0" />
                                   <span>Đăng MXH</span>
@@ -9363,13 +9535,116 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                                       { autoSend: true },
                                     )
                                   }
-                                  className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 px-2 py-1 text-[10px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/25 hover:bg-sky-500/25"
+                                  className="inline-flex min-h-[28px] items-center gap-1 rounded-lg bg-sky-500/15 px-2 py-1 text-[10px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/25 hover:bg-sky-500/25"
                                 >
                                   <ArrowUpRight className="h-2.5 w-2.5 shrink-0" />
                                   <span>Vào truyện</span>
                                 </button>
                               </div>
                             </div>
+
+                            {openCelebRelCommentsId === rec.id && (
+                              <div className="space-y-2 rounded-xl border border-white/[0.07] bg-[#080e1a] p-2">
+                                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                                  <span className="font-bold text-slate-200">
+                                    Bình luận MXH ({(rec.comments || []).length})
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReloadCelebRelComments(rec)}
+                                    disabled={reloadingCelebRelId === rec.id}
+                                    title="Làm mới bình luận tin đời tư sao (giữ nguyên bình luận của bạn)"
+                                    className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-lg bg-white/[0.06] px-2 text-[10px] font-semibold text-slate-100 ring-1 ring-inset ring-white/[0.1] hover:bg-white/[0.12] disabled:opacity-50"
+                                  >
+                                    {reloadingCelebRelId === rec.id ? (
+                                      <Loader2 className="h-3 w-3 animate-spin text-rose-300" />
+                                    ) : (
+                                      <RefreshCw className="h-3 w-3 text-rose-300" />
+                                    )}
+                                    <span>Reload BL</span>
+                                  </button>
+                                </div>
+
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={celebRelCommentDrafts[rec.id] || ''}
+                                    onChange={(e) =>
+                                      setCelebRelCommentDrafts((prev) => ({
+                                        ...prev,
+                                        [rec.id]: e.target.value,
+                                      }))
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        handleAddCelebRelComment(rec);
+                                      }
+                                    }}
+                                    placeholder={`Bình luận tin của ${rec.artistName}...`}
+                                    className="min-h-[32px] min-w-0 flex-1 rounded-lg bg-[#111a2d] px-2.5 text-[11px] text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none focus:ring-rose-400/50"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAddCelebRelComment(rec)}
+                                    disabled={
+                                      !(celebRelCommentDrafts[rec.id] || '').trim()
+                                    }
+                                    className="inline-flex h-[32px] shrink-0 items-center justify-center rounded-lg bg-rose-500/22 px-2.5 text-[11px] font-semibold text-rose-100 ring-1 ring-inset ring-rose-400/35 hover:bg-rose-500/32 disabled:opacity-45"
+                                    aria-label="Gửi bình luận tin đời tư sao"
+                                  >
+                                    <Send className="h-3 w-3" />
+                                  </button>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  {(rec.comments || []).map((cm) => (
+                                    <div
+                                      key={cm.id}
+                                      className={`rounded-lg px-2 py-1.5 text-[11px] ${
+                                        cm.isMc
+                                          ? 'bg-sky-500/12 ring-1 ring-inset ring-sky-400/25'
+                                          : 'bg-white/[0.03]'
+                                      }`}
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-1">
+                                        <div className="flex flex-wrap items-center gap-x-1.5">
+                                          <span
+                                            className={`font-bold ${
+                                              cm.isMc
+                                                ? 'text-sky-200'
+                                                : 'text-slate-100'
+                                            }`}
+                                          >
+                                            {cm.authorName}
+                                          </span>
+                                          <span className="text-[10px] text-slate-500">
+                                            {cm.authorHandle}
+                                          </span>
+                                          {cm.badgeLabel && (
+                                            <span
+                                              className={`rounded px-1 py-0.5 text-[9px] font-semibold ${
+                                                cm.isMc
+                                                  ? 'bg-sky-500/20 text-sky-200'
+                                                  : 'bg-white/[0.06] text-slate-300'
+                                              }`}
+                                            >
+                                              {cm.badgeLabel}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <span className="text-[9.5px] text-slate-500 tabular-nums">
+                                          ♥ {formatCompactMediaCount(cm.likes)}
+                                        </span>
+                                      </div>
+                                      <p className="mt-0.5 leading-snug text-slate-200">
+                                        {cm.text}
+                                      </p>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
                           </div>
                         );
                       })}

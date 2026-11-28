@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   AtSign,
@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Flame,
   Heart,
+  Loader2,
   MessageCircle,
   RefreshCw,
   Repeat2,
@@ -22,9 +23,10 @@ import type {
 import { formatCompactMediaCount } from '../utils/showbizMediaEngine';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
 import {
-  buildInitialSeedThreads,
   buildThreadsStoryBridgePrompt,
+  ensureStarterThreadsFeed,
   processPendingRapidLikesIntoThreads,
+  refreshThreadRepliesPreservingMc,
 } from '../utils/showbizThreadsEngine';
 import { getStoryClockStamp } from '../utils/storyClock';
 
@@ -78,6 +80,8 @@ export const ShowbizThreadsView: React.FC<ShowbizThreadsViewProps> = React.memo(
     const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
     const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
     const [composeDraft, setComposeDraft] = useState('');
+    const [reloadingThreadId, setReloadingThreadId] = useState<string | null>(null);
+    const [threadReloadNonce, setThreadReloadNonce] = useState<Record<string, number>>({});
 
     const mc = useMemo(() => getShowbizMcProfile(state), [state]);
 
@@ -89,12 +93,27 @@ export const ShowbizThreadsView: React.FC<ShowbizThreadsViewProps> = React.memo(
       [phone.rapidLikeEvents],
     );
 
-    const threadsPosts = useMemo(() => {
-      if (phone.threadsPosts && phone.threadsPosts.length > 0) {
-        return phone.threadsPosts;
-      }
-      return buildInitialSeedThreads(state, phone);
-    }, [phone, state]);
+    const seededThreadsInfo = useMemo(
+      () => ensureStarterThreadsFeed(state, phone),
+      [phone, state],
+    );
+    const threadsPosts = seededThreadsInfo.posts;
+
+    // Persist starter multi-post Threads feed into phone state when opening Threads on a fresh/legacy save
+    useEffect(() => {
+      if ((phone.threadsPosts || []).length >= 5) return;
+      onUpdatePhone((prev) => {
+        if ((prev.threadsPosts || []).length >= 5) return prev;
+        const seeded = ensureStarterThreadsFeed(state, prev);
+        if (!seeded.changed) return prev;
+        return {
+          ...prev,
+          threadsPosts: seeded.posts,
+          stateRevision: (prev.stateRevision || 0) + 1,
+        };
+      });
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [(phone.threadsPosts || []).length]);
 
     const handleScanThreads = () => {
       let msg = '';
@@ -108,16 +127,47 @@ export const ShowbizThreadsView: React.FC<ShowbizThreadsViewProps> = React.memo(
       }
     };
 
+    const handleReloadThreadReplies = (post: ShowbizThreadsPost) => {
+      if (reloadingThreadId) return;
+      const nextNonce = (threadReloadNonce[post.id] || 0) + 1;
+      setReloadingThreadId(post.id);
+      setThreadReloadNonce((prev) => ({ ...prev, [post.id]: nextNonce }));
+
+      let keptMcCount = 0;
+      let addedCount = 0;
+      onUpdatePhone((prev) => {
+        const base = ensureStarterThreadsFeed(state, prev).posts;
+        return {
+          ...prev,
+          threadsPosts: base.map((p) => {
+            if (p.id !== post.id) return p;
+            const res = refreshThreadRepliesPreservingMc(state, p, nextNonce);
+            keptMcCount = res.preservedMcCount;
+            addedCount = res.addedCount;
+            return res.nextPost;
+          }),
+          stateRevision: (prev.stateRevision || 0) + 1,
+        };
+      });
+      setExpandedIds((prev) => ({ ...prev, [post.id]: true }));
+      window.setTimeout(() => {
+        setReloadingThreadId((cur) => (cur === post.id ? null : cur));
+      }, 260);
+      onShowBanner?.(
+        keptMcCount > 0
+          ? `Đã làm mới +${addedCount} bình luận Threads (giữ nguyên ${keptMcCount} phản hồi của bạn).`
+          : `Đã làm mới +${addedCount} bình luận mới nhất trên Threads.`,
+        'info',
+      );
+    };
+
     const handleToggleExpand = (postId: string) => {
       setExpandedIds((prev) => ({ ...prev, [postId]: !prev[postId] }));
     };
 
     const handleToggleLikeThread = (postId: string) => {
       onUpdatePhone((prev) => {
-        const base =
-          prev.threadsPosts && prev.threadsPosts.length > 0
-            ? prev.threadsPosts
-            : buildInitialSeedThreads(state, prev);
+        const base = ensureStarterThreadsFeed(state, prev).posts;
         return {
           ...prev,
           threadsPosts: base.map((p) => {
@@ -165,20 +215,20 @@ export const ShowbizThreadsView: React.FC<ShowbizThreadsViewProps> = React.memo(
       };
 
       onUpdatePhone((prev) => {
-        const base =
-          prev.threadsPosts && prev.threadsPosts.length > 0
-            ? prev.threadsPosts
-            : buildInitialSeedThreads(state, prev);
+        const base = ensureStarterThreadsFeed(state, prev).posts;
         return {
           ...prev,
-          threadsPosts: base.map((p) =>
-            p.id === post.id
-              ? {
-                  ...p,
-                  replies: [...p.replies, mcReply, shockedFanReply].slice(-20),
-                }
-              : p,
-          ),
+          threadsPosts: base.map((p) => {
+            if (p.id !== post.id) return p;
+            const mcExisting = p.replies.filter((r) => r.tone === 'mc');
+            const fanExisting = p.replies.filter((r) => r.tone !== 'mc');
+            const keptMc = [mcReply, ...mcExisting].slice(0, 12);
+            const keptFan = [shockedFanReply, ...fanExisting].slice(0, 16);
+            return {
+              ...p,
+              replies: [...keptMc, ...keptFan],
+            };
+          }),
           stateRevision: (prev.stateRevision || 0) + 1,
         };
       });
@@ -299,10 +349,7 @@ export const ShowbizThreadsView: React.FC<ShowbizThreadsViewProps> = React.memo(
       };
 
       onUpdatePhone((prev) => {
-        const base =
-          prev.threadsPosts && prev.threadsPosts.length > 0
-            ? prev.threadsPosts
-            : buildInitialSeedThreads(state, prev);
+        const base = ensureStarterThreadsFeed(state, prev).posts;
         return {
           ...prev,
           threadsPosts: [newPost, ...base].slice(0, 45),
@@ -473,19 +520,36 @@ export const ShowbizThreadsView: React.FC<ShowbizThreadsViewProps> = React.memo(
                     </span>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onBridgeToStory(
-                        buildThreadsStoryBridgePrompt(post, mc.name || 'Wavy'),
-                        { autoSend: true },
-                      )
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg bg-sky-500/16 px-2.5 py-1 text-[10.5px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/30 hover:bg-sky-500/26"
-                  >
-                    <ArrowUpRight className="h-3 w-3 shrink-0" />
-                    <span>Vào truyện</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleReloadThreadReplies(post)}
+                      disabled={reloadingThreadId === post.id}
+                      title="Làm mới bình luận (giữ nguyên bình luận của bạn)"
+                      className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 py-1 text-[10.5px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.1] hover:bg-white/[0.12] disabled:opacity-50"
+                    >
+                      {reloadingThreadId === post.id ? (
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin text-sky-300" />
+                      ) : (
+                        <RefreshCw className="h-3 w-3 shrink-0 text-sky-300" />
+                      )}
+                      <span>Reload BL</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onBridgeToStory(
+                          buildThreadsStoryBridgePrompt(post, mc.name || 'Wavy'),
+                          { autoSend: true },
+                        )
+                      }
+                      className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-sky-500/16 px-2.5 py-1 text-[10.5px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/30 hover:bg-sky-500/26"
+                    >
+                      <ArrowUpRight className="h-3 w-3 shrink-0" />
+                      <span>Vào truyện</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Compact / Expandable 9-10 Fan Replies */}

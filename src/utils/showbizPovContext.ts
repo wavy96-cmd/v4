@@ -5,6 +5,7 @@ import type {
   ShowbizPhoneContact,
   ShowbizPhoneState,
   ShowbizRegionId,
+  ShowbizYoutubeMcCommentActivity,
 } from '../types/ark';
 import { normalizeCharacterKey } from './characterUtils';
 import { formatCompactCountDot } from './currencyFormat';
@@ -105,12 +106,213 @@ function textMentionsNameOrHandle(
   return false;
 }
 
+const ARTIST_GROUP_AFFINITY_CLUSTERS: string[][] = [
+  ['blackpink', 'lisa', 'lalisa', 'lloud', 'jennie', 'oddatelier', 'rose', 'rosé', 'jisoo', 'blissoo'],
+  ['bts', 'jungkook', 'jimin', 'taehyung', 'suga', 'agust d', 'j-hope', 'jhope', 'jin', 'namjoon'],
+  ['aespa', 'karina', 'winter', 'ningning', 'giselle'],
+  ['newjeans', 'njz', 'minji', 'hanni', 'danielle', 'haerin', 'hyein'],
+  ['twice', 'nayeon', 'momo', 'sana', 'jihyo', 'mina', 'tzuyu', 'dahyun', 'chaeyoung', 'jeongyeon'],
+  ['ive', 'wonyoung', 'yujin', 'gaeul', 'rei', 'liz', 'leeseo'],
+  ['le sserafim', 'lesserafim', 'chaewon', 'sakura', 'yunjin', 'kazuha', 'eunchae'],
+  ['g-idle', 'gidle', '(g)i-dle', 'soyeon', 'miyeon', 'minnie', 'yuqi', 'shuhua'],
+  ['stray kids', 'straykids', 'bang chan', 'hyunjin', 'felix', 'lee know', 'changbin', 'han', 'seungmin'],
+  ['bigbang', 'g-dragon', 'gdragon', 'taeyang', 'daesung'],
+  ['babymonster', 'ahyeon', 'pharita', 'asa', 'rami', 'rora', 'chiquita', 'ruka'],
+  ['red velvet', 'redvelvet', 'irene', 'seulgi', 'wendy', 'joy', 'yeri'],
+  ['exo', 'baekhyun', 'kai', 'chanyeol', 'sehun', 'suho'],
+  ['seventeen', 'scoups', 'mingyu', 'wonwoo', 'hoshi', 'woozi', 'jeonghan'],
+  ['illit', 'wonhee', 'minju', 'yunah', 'moka', 'iroha'],
+  ['katseye', 'sophia', 'lara', 'daniela', 'megan', 'manon', 'yoonchae'],
+  ['kardashian', 'jenner', 'kim kardashian', 'kylie jenner', 'kendall jenner', 'khloe kardashian'],
+  ['tde', 'kendrick lamar', 'sza', 'schoolboy q'],
+  ['opium', 'playboi carti', 'ken carson', 'destroy lonely'],
+  ['cactus jack', 'travis scott', 'don toliver', 'sheck wes'],
+  ['ovo', 'drake', 'partynextdoor'],
+];
+
+const NORMALIZED_AFFINITY_CLUSTERS: string[][] = ARTIST_GROUP_AFFINITY_CLUSTERS.map(
+  (cluster) => cluster.map((item) => normalizeCharacterKey(item)).filter(Boolean),
+);
+
+function expandAffinityKeysForText(text: string): Set<string> {
+  const norm = normalizeCharacterKey(text);
+  const out = new Set<string>();
+  if (!norm) return out;
+  out.add(norm);
+  for (const cluster of NORMALIZED_AFFINITY_CLUSTERS) {
+    const matched = cluster.some((token) => {
+      if (token.length <= 3) {
+        return new RegExp(`(?:^|\\s)${escapeRegExp(token)}(?:$|\\s)`, 'i').test(norm);
+      }
+      return norm.includes(token);
+    });
+    if (matched) {
+      for (const member of cluster) {
+        out.add(member);
+      }
+    }
+  }
+  return out;
+}
+
+function doesYoutubeCommentMatchEntity(
+  activity: ShowbizYoutubeMcCommentActivity,
+  entityName: string,
+  entityHandle?: string,
+): boolean {
+  const activityHaystack = [
+    activity.channelName,
+    activity.channelHandle || '',
+    activity.videoTitle,
+    activity.commentText,
+  ].join(' ');
+  if (textMentionsNameOrHandle(activityHaystack, entityName, entityHandle)) {
+    return true;
+  }
+  const entityNorm = normalizeCharacterKey(entityName);
+  if (!entityNorm || entityNorm.length < 2) return false;
+
+  const actKeys = expandAffinityKeysForText(
+    `${activity.channelName} ${activity.channelHandle || ''} ${activity.videoTitle}`,
+  );
+  const entKeys = expandAffinityKeysForText(`${entityName} ${entityHandle || ''}`);
+  for (const k of entKeys) {
+    if (k.length < 3) continue;
+    if (actKeys.has(k)) return true;
+  }
+  return false;
+}
+
+function collectMainYoutubeCommentActivities(
+  phone: ShowbizPhoneState,
+  mc: { realName: string; displayName: string; handle: string; keySet: Set<string> },
+): ShowbizYoutubeMcCommentActivity[] {
+  const out: ShowbizYoutubeMcCommentActivity[] = [];
+  const seen = new Set<string>();
+
+  const trendingList = phone.trendingVideos || [];
+  const liveMcTrending = trendingList.find((v) => v.isMcRelated);
+
+  const pushUnique = (entry: ShowbizYoutubeMcCommentActivity) => {
+    const textKey = normalizeCharacterKey(entry.commentText).slice(0, 64);
+    const dedupId = entry.commentId || `${entry.videoId}::${textKey}`;
+    const contentKey = `${normalizeCharacterKey(entry.channelName)}::${normalizeCharacterKey(entry.videoTitle).slice(0, 48)}::${textKey}`;
+    if (seen.has(dedupId) || seen.has(contentKey)) return;
+    seen.add(dedupId);
+    seen.add(contentKey);
+    out.push(entry);
+  };
+
+  // 1. Structured history persisted in ShowbizPhoneState
+  for (const h of phone.youtubeMcCommentHistory || []) {
+    if (!h || !h.commentText?.trim()) continue;
+    pushUnique({
+      ...h,
+      mcTrendingRank: h.mcTrendingRank ?? liveMcTrending?.rank,
+      mcTrendingTitle: h.mcTrendingTitle ?? liveMcTrending?.title,
+    });
+  }
+
+  // 2. Fallback & live harvest from trendingVideos[].comments (covers comments made before structured history existed)
+  for (const v of trendingList) {
+    for (const cm of v.comments || []) {
+      const isMainComment =
+        Boolean(cm.isMc) || mc.keySet.has(normalizeCharacterKey(cm.authorName));
+      if (!isMainComment || !cm.text?.trim()) continue;
+      pushUnique({
+        id: `yt_live_${v.id}_${cm.id}`,
+        commentId: cm.id,
+        source: 'trending',
+        videoId: v.id,
+        videoTitle: v.title,
+        channelName: v.channelName,
+        channelHandle: v.channelHandle,
+        videoRank: v.rank,
+        ...(liveMcTrending && liveMcTrending.id !== v.id
+          ? {
+              mcTrendingRank: liveMcTrending.rank,
+              mcTrendingTitle: liveMcTrending.title,
+            }
+          : {}),
+        commentText: cm.text.trim(),
+        mcName: cm.authorName || mc.displayName,
+        mcHandle: cm.authorHandle || mc.handle,
+        storyDateLabel: cm.storyTimeLabel,
+        createdAt: cm.createdAt || 0,
+      });
+    }
+  }
+
+  // 3. Fallback harvest from musicReleases[].comments
+  for (const rel of phone.musicReleases || []) {
+    for (const cm of rel.comments || []) {
+      const isMainComment =
+        Boolean(cm.isMc) || mc.keySet.has(normalizeCharacterKey(cm.authorName));
+      if (!isMainComment || !cm.text?.trim()) continue;
+      pushUnique({
+        id: `yt_rel_${rel.id}_${cm.id}`,
+        commentId: cm.id,
+        source: 'music_release',
+        videoId: rel.id,
+        videoTitle: rel.featuringArtist
+          ? `${rel.title} (ft. ${rel.featuringArtist})`
+          : rel.title,
+        channelName: rel.featuringArtist || rel.artistName || mc.displayName,
+        channelHandle: rel.artistHandle || mc.handle,
+        ...(rel.trendingRank ? { videoRank: rel.trendingRank } : {}),
+        commentText: cm.text.trim(),
+        mcName: cm.authorName || mc.displayName,
+        mcHandle: cm.authorHandle || mc.handle,
+        storyDateLabel: cm.storyTimeLabel,
+        createdAt: cm.createdAt || 0,
+      });
+    }
+  }
+
+  // 4. Fallback harvest from youtubeMcCommentsByVideoKey archive (for videos that rotated off Trending)
+  for (const [archiveKey, list] of Object.entries(
+    phone.youtubeMcCommentsByVideoKey || {},
+  )) {
+    if (!archiveKey.includes('::') || archiveKey.startsWith('rel::')) continue;
+    const [rawChannel, rawTitle] = archiveKey.split('::');
+    const channelName = (rawChannel || '').trim();
+    const videoTitle = (rawTitle || '').trim();
+    if (!channelName || !videoTitle || !Array.isArray(list)) continue;
+    for (const cm of list) {
+      if (!cm || !cm.text?.trim()) continue;
+      pushUnique({
+        id: `yt_arch_${cm.id}`,
+        commentId: cm.id,
+        source: 'trending',
+        videoId: archiveKey,
+        videoTitle,
+        channelName,
+        ...(liveMcTrending
+          ? {
+              mcTrendingRank: liveMcTrending.rank,
+              mcTrendingTitle: liveMcTrending.title,
+            }
+          : {}),
+        commentText: cm.text.trim(),
+        mcName: cm.authorName || mc.displayName,
+        mcHandle: cm.authorHandle || mc.handle,
+        storyDateLabel: cm.storyTimeLabel,
+        createdAt: cm.createdAt || 0,
+      });
+    }
+  }
+
+  return out.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 16);
+}
+
 function hasShowbizPhoneActivity(phone?: ShowbizPhoneState): boolean {
   if (!phone) return false;
   if ((phone.musicReleases || []).length > 0) return true;
   if ((phone.posts || []).length > 0) return true;
   if ((phone.newsArticles || []).length > 0) return true;
   if ((phone.trendingVideos || []).length > 0) return true;
+  if ((phone.youtubeMcCommentHistory || []).length > 0) return true;
+  if (Object.keys(phone.youtubeMcCommentsByVideoKey || {}).length > 0) return true;
   if ((phone.contacts || []).length > 0) return true;
   if (
     phone.dmThreads &&
@@ -258,6 +460,7 @@ function collectMainNpcInteractionMemory(
   phone: ShowbizPhoneState,
   target: ResolvedPovTarget,
   mc: { realName: string; displayName: string; keySet: Set<string> },
+  mainYoutubeActivities: ShowbizYoutubeMcCommentActivity[] = [],
 ): string[] {
   const lines: string[] = [];
   const targetKey = target.key;
@@ -379,6 +582,26 @@ function collectMainNpcInteractionMemory(
   }
   if (musicInteractions.length > 0) {
     lines.push(`  • Bình luận nhạc/video: ${musicInteractions.join(' ; ')}`);
+  }
+
+  // 4b. Main's YouTube Comments on Target's / Related Group's Videos (Trending & Music Releases)
+  const matchedYtComments = mainYoutubeActivities
+    .filter((act) =>
+      doesYoutubeCommentMatchEntity(act, target.name, target.handle),
+    )
+    .slice(0, 3);
+  if (matchedYtComments.length > 0) {
+    const ytLines = matchedYtComments.map((act) => {
+      const rankPart = act.videoRank ? `Top #${act.videoRank} Trending` : 'YouTube';
+      const mcRankPart = act.mcTrendingRank
+        ? ` (bối cảnh lúc bình luận: Main đang giữ Top #${act.mcTrendingRank} Trending${act.mcTrendingTitle ? ` với "${compactClip(act.mcTrendingTitle, 42)}"` : ''})`
+        : '';
+      const timePart = act.storyDateLabel ? ` · mốc ${act.storyDateLabel}` : '';
+      return `Video "${compactClip(act.videoTitle, 72)}" [ID:${act.videoId}] của kênh ${act.channelName}${act.channelHandle ? ` (${act.channelHandle})` : ''} (${rankPart}${mcRankPart}${timePart}) — ${act.mcName} (${act.mcHandle}) đã bình luận nguyên văn: "${compactClip(act.commentText, 180)}"`;
+    });
+    lines.push(
+      `  • BÌNH LUẬN YOUTUBE CHÍNH CHỦ CỦA MAIN TRÊN VIDEO CỦA ${target.name.toUpperCase()} / NHÓM LIÊN QUAN (BẮT BUỘC NHẬN RA & PHẢN HỒI ĐÚNG NỘI DUNG KHI XEM YOUTUBE/BXH): ${ytLines.join(' ; ')}`,
+    );
   }
 
   // 5. Long-Term Memory entries mentioning this target
@@ -601,6 +824,30 @@ export function buildShowbizPovContextBlock(
     }
   }
 
+  const mainYoutubeActivities = collectMainYoutubeCommentActivities(phone, mc);
+  for (const act of mainYoutubeActivities) {
+    if (!act.channelName) continue;
+    const matchedInTurn =
+      textMentionsNameOrHandle(curUserText, act.channelName, act.channelHandle) ||
+      textMentionsNameOrHandle(prevAiTail, act.channelName, act.channelHandle) ||
+      doesYoutubeCommentMatchEntity(act, curUserText) ||
+      Boolean(
+        (options?.sceneNpcNames || []).some((n) =>
+          doesYoutubeCommentMatchEntity(act, n),
+        ),
+      );
+    if (matchedInTurn) {
+      upsertCandidate(act.channelName, {
+        handle: act.channelHandle,
+        role: act.videoRank
+          ? `Chủ kênh video Top #${act.videoRank} Trending mà Main vừa bình luận`
+          : 'Chủ kênh video YouTube mà Main vừa bình luận',
+        sourcePriority: 48,
+        explicitlyMentionedInTurn: true,
+      });
+    }
+  }
+
   // Boost scene NPCs from isolationCtx
   const sceneKeySet = new Set(
     (options?.sceneNpcNames || [])
@@ -624,6 +871,13 @@ export function buildShowbizPovContextBlock(
       if (t.contact && (phone.dmThreads?.[t.contact.id]?.length || 0) > 0) {
         score += 35;
       }
+      if (
+        mainYoutubeActivities.some((act) =>
+          doesYoutubeCommentMatchEntity(act, t.name, t.handle),
+        )
+      ) {
+        score += 55;
+      }
       return { target: t, score };
     })
     .filter(
@@ -633,7 +887,7 @@ export function buildShowbizPovContextBlock(
         sceneKeySet.has(target.key),
     )
     .sort((a, b) => b.score - a.score)
-    .slice(0, 2)
+    .slice(0, 3)
     .map((x) => x.target);
 
   // If NOT a POV switch AND no famous NPC/idol is focused AND phone has almost no dynamic data, skip to keep prompt light
@@ -641,6 +895,7 @@ export function buildShowbizPovContextBlock(
     (phone.musicReleases || []).length > 0 ||
     (phone.newsArticles || []).length > 0 ||
     (phone.trendingVideos || []).length > 0 ||
+    mainYoutubeActivities.length > 0 ||
     (phone.posts || []).length > 0 ||
     (phone.economy?.contracts || []).some((c) => c.status === 'active' || c.status === 'completed') ||
     (phone.economy?.studioWavFiles || []).length > 0 ||
@@ -650,8 +905,11 @@ export function buildShowbizPovContextBlock(
     return '';
   }
 
-  const sections: string[] = [];
-  sections.push(
+  const prioritySections: string[] = [];
+  const backgroundSections: string[] = [];
+  const sections = backgroundSections;
+
+  prioritySections.push(
     isPovSwitchTurn
       ? `[ĐỒNG BỘ SHOWBIZ PHONE & KÝ ỨC KHI CẮT CẢNH / CHUYỂN GÓC NHÌN (POV) — ${regionMeta.shortLabel}]`
       : `[NHẬN THỨC BỐI CẢNH SHOWBIZ PHONE HIỆN HÀNH — ${regionMeta.shortLabel}]`,
@@ -672,12 +930,63 @@ export function buildShowbizPovContextBlock(
   }
   const hasRealChartAchievement = mcChartSummaryParts.length > 0 || mainMilestone.inTop100;
 
-  sections.push(
+  prioritySections.push(
     `Môi trường & Thị trường: ${regionMeta.label} (báo chí/nguồn chuẩn: ${regionMeta.mediaOutlets.slice(0, 5).join(', ')}).`,
   );
-  sections.push(
+  prioritySections.push(
     `Chỉ số & Thành tích BXH thực tế của Main (${mc.displayName} ${mc.handle}): Insta ${formatCompactCountDot(mainInsta)} · YouTube ${formatCompactCountDot(mainYtSubs)} (${mainMilestone.badgeLabel}) · Spotify ${formatCompactCountDot(mainSpotify)}/tháng${mcChartSummaryParts.length > 0 ? ` · Thành tích BXH/Trending hiện tại: ${mcChartSummaryParts.join(' | ')}` : ''}. ${hasRealChartAchievement ? 'Giữ nhất quán đúng các thứ hạng BXH/Trending đã xác lập ở trên.' : 'TUYỆT ĐỐI KHÔNG thổi phồng thứ hạng ảo trong Top 100 cho Main khi chưa đủ mốc.'}`,
   );
+
+  // A2. HIGH-PRIORITY: Main's YouTube Comments Sync (never truncated, prioritized for POV & NPC Cutscenes)
+  if (mainYoutubeActivities.length > 0) {
+    const scoredYtActivities = [...mainYoutubeActivities]
+      .map((act) => {
+        let relevance = 0;
+        if (
+          rankedTargets.some((t) =>
+            doesYoutubeCommentMatchEntity(act, t.name, t.handle),
+          )
+        ) {
+          relevance += 100;
+        }
+        if (
+          (options?.sceneNpcNames || []).some((n) =>
+            doesYoutubeCommentMatchEntity(act, n),
+          )
+        ) {
+          relevance += 80;
+        }
+        if (
+          curUserText &&
+          (doesYoutubeCommentMatchEntity(act, curUserText) ||
+            /(?:youtube|bình\s*luận|comment|cmt|trending|top\s*1|top\s*2|bxh)/i.test(
+              curUserText,
+            ))
+        ) {
+          relevance += 60;
+        }
+        return { act, relevance };
+      })
+      .sort(
+        (a, b) =>
+          b.relevance - a.relevance ||
+          (b.act.createdAt || 0) - (a.act.createdAt || 0),
+      )
+      .slice(0, 6);
+
+    const ytCommentLines = scoredYtActivities.map(({ act }) => {
+      const rankLabel = act.videoRank ? `Top #${act.videoRank} Trending` : 'YouTube';
+      const mcRankLabel = act.mcTrendingRank
+        ? ` | Bối cảnh BXH: ${mc.displayName} đang giữ Top #${act.mcTrendingRank} Trending${act.mcTrendingTitle ? ` ("${compactClip(act.mcTrendingTitle, 45)}")` : ''}`
+        : '';
+      const timeLabel = act.storyDateLabel ? ` | Mốc thời gian: ${act.storyDateLabel}` : '';
+      return `- [Video ID: ${act.videoId} · ${rankLabel}${mcRankLabel}${timeLabel}]\n  • Kênh / Nghệ sĩ chủ video: ${act.channelName}${act.channelHandle ? ` (${act.channelHandle})` : ''} | Tiêu đề: "${compactClip(act.videoTitle, 95)}"\n  • Bình luận chính chủ của ${act.mcName} (${act.mcHandle}): "${compactClip(act.commentText, 240)}"`;
+    });
+
+    prioritySections.push(
+      `[BÌNH LUẬN YOUTUBE CHÍNH CHỦ CỦA MAIN (${mc.displayName} ${mc.handle}) — ĐỒNG BỘ VÀO TRUYỆN & CẮT CẢNH NPC]\n${ytCommentLines.join('\n')}\n→ QUY TẮC BẮT BUỘC KHI CẮT CẢNH / NHẮC TỚI YOUTUBE: Khi cắt cảnh sang nghệ sĩ chủ video ở trên HOẶC các thành viên/nhóm nhạc liên quan (ví dụ Lisa ↔ BLACKPINK / Jennie / Rosé / Jisoo / LLOUD, hoặc thành viên cùng nhóm/công ty) đang lướt YouTube, xem MV, kiểm tra BXH Trending hay đọc mục bình luận — hoặc khi người chơi nhắc/gợi ý tới bình luận — các NPC PHẢI nhìn thấy tài khoản ${mc.displayName} (${mc.handle}), nhận ra và phản hồi TRỰC TIẾP đúng nội dung & sắc thái bình luận nguyên văn ở trên (khen ngợi, trêu đùa, tôn trọng, cà khịa...) chứ TUYỆT ĐỐI KHÔNG bỏ qua để chỉ phân tích lời bài hát hay nhắc suông vị trí Top 1 / Top 2 trên BXH.`,
+    );
+  }
 
   // B. Hot News / Drama / Trending (strictly region-clean, max 2+2 compact items)
   const cleanNews = (phone.newsArticles || [])
@@ -756,7 +1065,7 @@ export function buildShowbizPovContextBlock(
         `- [${ev.storyDateLabel || 'Showbiz Phone'}] ${compactClip(ev.summary, 150)}`,
       );
     }
-    sections.push(
+    prioritySections.push(
       `Đồng bộ Phone → Cốt truyện (trạng thái & sự kiện mới phát sinh trên Showbiz Phone):\n${syncLines.join('\n')}`,
     );
   }
@@ -963,37 +1272,82 @@ export function buildShowbizPovContextBlock(
       ].filter(Boolean);
 
       const header = `- ${t.name}${t.handle ? ` (${t.handle})` : ''}${t.isSwitchedPovTarget ? ' [POV ĐANG CẮT CẢNH]' : ''}${standingParts.length ? ` — ${standingParts.join(' · ')}` : ''}${stateParts.length ? `\n  • Bối cảnh riêng: ${stateParts.join(' | ')}` : ''}`;
-      const memLines = collectMainNpcInteractionMemory(state, phone, t, mc);
+      const memLines = collectMainNpcInteractionMemory(
+        state,
+        phone,
+        t,
+        mc,
+        mainYoutubeActivities,
+      );
       targetBlocks.push(`${header}\n${memLines.join('\n')}`);
     }
 
-    sections.push(
+    prioritySections.push(
       `Hồ sơ & Ký ức tương tác trước đó với Idol / Nghệ sĩ / Streamer / NPC trong cảnh:\n${targetBlocks.join('\n')}`,
     );
   }
 
   // F. Independent POV & Continuity Rules
-  sections.push(
+  prioritySections.push(
     [
       'Quy tắc nhập vai khi cắt cảnh / chuyển góc nhìn Showbiz:',
       `- Thế giới vận hành độc lập theo đúng khu vực ${regionMeta.shortLabel}: Idol/nghệ sĩ/streamer có lịch trình, cá tính, vị thế và câu chuyện riêng (tour, thu âm, stream, báo chí) — KHÔNG viết như thể mọi suy nghĩ hay cuộc trò chuyện của họ đều xoay quanh Main.`,
       '- KIỂM CHỨNG GẶP GỠ & KHOẢNG CÁCH: Nếu hồ sơ trên ghi "Chưa từng gặp / Chưa quen biết" hoặc "KHÔNG ở cùng nơi", TUYỆT ĐỐI CẤM tự giả định nhân vật đang ở cạnh Main hay đã quen thân với Main.',
-      '- Nối tiếp ký ức tự nhiên: Nếu ở trên có lịch sử DM, chat nhóm, bình luận MXH/nhạc hoặc trí nhớ truyện với Main, nhân vật ĐƯỢC PHÉP nhớ chính xác chi tiết đó mà không tự mâu thuẫn.',
+      '- Nối tiếp ký ức tự nhiên: Nếu ở trên có lịch sử DM, chat nhóm, bình luận MXH/nhạc, bình luận YouTube chính chủ hoặc trí nhớ truyện với Main, nhân vật ĐƯỢC PHÉP và PHẢI nhớ chính xác chi tiết đó mà không tự mâu thuẫn.',
+      '- QUY TẮC PHẢN HỒI BÌNH LUẬN YOUTUBE CỦA MAIN: Nếu ở mục [BÌNH LUẬN YOUTUBE CHÍNH CHỦ CỦA MAIN] có bình luận của Main dưới video của NPC đó (hoặc nghệ sĩ cùng nhóm như BLACKPINK / Lisa), khi cắt cảnh sang họ đang xem YouTube/BXH hoặc khi người chơi nhắc tới, PHẢI để họ nhận ra và bàn luận trực tiếp về nội dung bình luận đó chứ không chỉ phân tích lời bài hát hay nhắc thứ hạng Top 1 / Top 2.',
       '- QUY TẮC NGHE TRỌN BÀI & ĐÚNG ẢNH BÌA THẬT: Khi cắt cảnh sang các NPC / Idol (như nhóm nhạc, producer, đồng nghiệp), MXH hoặc fan đang nghe bài hát đã phát hành hay bản thu .wav của Main, hãy để họ nghe TRỌN VẸN toàn bộ bài hát dựa trên FULL LYRICS ở trên rồi phản ứng tự nhiên, đa sắc thái theo cá tính từng người (trích dẫn tự nhiên câu lyric nổi bật, nhận xét giai điệu, vibe, phối khí, chất lượng âm thanh, nghệ sĩ ft.). TUYỆT ĐỐI KHÔNG ép "thể hiện 4 bars nghe thử", KHÔNG yêu cầu người chơi dán lại lyric/ảnh bìa, và TUYỆT ĐỐI KHÔNG tự bịa ảnh bìa khác với mô tả ảnh bìa thật ở trên.',
       '- Nếu chưa có tương tác trước đó và Main vẫn ở giai đoạn Mục tiêu triệu sub / Ngoài Top 100, tuyệt đối không cho siêu sao tự nhiên biết rõ hay săn đón Main vô lý.',
     ].join('\n'),
   );
 
-  // Enforce token/char cap while preserving FULL lyrics, cover art metadata & Phone->Story events
-  const joined = sections.join('\n\n');
+  // Enforce token/char cap while NEVER truncating high-priority YouTube Main Comments, Target NPC Memory, Phone->Story Events, or POV Rules
   const MAX_SHOWBIZ_POV_CHARS =
     hasFullLyricsData || unreleasedWavs.length > 0
-      ? 5600
-      : recentPhoneEvents.length > 0
-        ? 3200
-        : 2300;
-  if (joined.length <= MAX_SHOWBIZ_POV_CHARS) {
-    return joined;
+      ? mainYoutubeActivities.length > 0
+        ? 6600
+        : 5800
+      : recentPhoneEvents.length > 0 || mainYoutubeActivities.length > 0
+        ? 3800
+        : 2400;
+
+  const priorityHead = prioritySections.slice(0, -1);
+  const priorityRulesTail = prioritySections[prioritySections.length - 1];
+  const fullJoined = [
+    ...priorityHead,
+    ...backgroundSections,
+    priorityRulesTail,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  if (fullJoined.length <= MAX_SHOWBIZ_POV_CHARS) {
+    return fullJoined;
   }
-  return `${joined.slice(0, MAX_SHOWBIZ_POV_CHARS - 20).trim()}\n[...đã rút gọn]`;
+
+  // Keep ALL priority sections intact and fit as many background sections as budget allows
+  const coreText = [...priorityHead, priorityRulesTail].filter(Boolean).join('\n\n');
+  const remainingBudget = MAX_SHOWBIZ_POV_CHARS - coreText.length - 24;
+  if (remainingBudget <= 200) {
+    return coreText;
+  }
+
+  const keptBackground: string[] = [];
+  let usedBg = 0;
+  for (const bg of backgroundSections) {
+    if (!bg) continue;
+    if (usedBg + bg.length + 2 <= remainingBudget) {
+      keptBackground.push(bg);
+      usedBg += bg.length + 2;
+    } else {
+      const avail = remainingBudget - usedBg;
+      if (avail >= 260) {
+        keptBackground.push(`${bg.slice(0, avail - 18).trim()}\n[...đã rút gọn]`);
+      }
+      break;
+    }
+  }
+
+  return [...priorityHead, ...keptBackground, priorityRulesTail]
+    .filter(Boolean)
+    .join('\n\n');
 }

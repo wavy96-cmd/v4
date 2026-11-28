@@ -7642,6 +7642,61 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             ...(typeof a.storyDayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.storyDayKey.trim())
               ? { storyDayKey: a.storyDayKey.trim() }
               : {}),
+            ...(Array.isArray(a.comments)
+              ? {
+                  comments: a.comments
+                    .map((cm, cIdx): ShowbizMusicComment | null => {
+                      if (!cm || typeof cm !== 'object') return null;
+                      const c = cm as Record<string, unknown>;
+                      const text =
+                        typeof c.text === 'string' ? c.text.trim().slice(0, 420) : '';
+                      if (!text) return null;
+                      const tone =
+                        c.tone === 'fan' ||
+                        c.tone === 'stan' ||
+                        c.tone === 'netizen' ||
+                        c.tone === 'hater' ||
+                        c.tone === 'critic' ||
+                        c.tone === 'npc'
+                          ? c.tone
+                          : 'netizen';
+                      return {
+                        id:
+                          typeof c.id === 'string' && c.id.trim()
+                            ? c.id.trim()
+                            : `sb_news_cm_${idx}_${cIdx}_${now}`,
+                        authorName:
+                          typeof c.authorName === 'string' && c.authorName.trim()
+                            ? c.authorName.trim().slice(0, 56)
+                            : 'Độc giả',
+                        authorHandle:
+                          typeof c.authorHandle === 'string' && c.authorHandle.trim()
+                            ? c.authorHandle.trim().slice(0, 40)
+                            : '@reader',
+                        tone,
+                        ...(typeof c.badgeLabel === 'string' && c.badgeLabel.trim()
+                          ? { badgeLabel: c.badgeLabel.trim().slice(0, 36) }
+                          : {}),
+                        text,
+                        likes:
+                          typeof c.likes === 'number' && Number.isFinite(c.likes)
+                            ? Math.max(0, Math.round(c.likes))
+                            : 0,
+                        ...(c.likedByMc ? { likedByMc: true } : {}),
+                        createdAt:
+                          typeof c.createdAt === 'number' && Number.isFinite(c.createdAt)
+                            ? c.createdAt
+                            : now,
+                        ...(typeof c.storyTimeLabel === 'string' && c.storyTimeLabel.trim()
+                          ? { storyTimeLabel: c.storyTimeLabel.trim().slice(0, 40) }
+                          : {}),
+                        ...(c.isMc ? { isMc: true } : {}),
+                      };
+                    })
+                    .filter((x): x is ShowbizMusicComment => Boolean(x))
+                    .slice(0, 35),
+                }
+              : {}),
           };
         })
         .filter((x): x is ShowbizNewsArticle => Boolean(x))
@@ -8459,7 +8514,7 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
               if (!ev || typeof ev !== 'object') return null;
               const o = ev as Record<string, unknown>;
               const summary =
-                typeof o.summary === 'string' ? o.summary.trim().slice(0, 220) : '';
+                typeof o.summary === 'string' ? o.summary.trim().slice(0, 360) : '';
               if (!summary) return null;
               const kind =
                 typeof o.kind === 'string' && validKinds.has(o.kind)
@@ -8603,6 +8658,61 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                   : {}),
                 ...(typeof o.isBreakingToday === 'boolean'
                   ? { isBreakingToday: o.isBreakingToday }
+                  : {}),
+                ...(Array.isArray(o.comments)
+                  ? {
+                      comments: o.comments
+                        .map((cm, cIdx): ShowbizMusicComment | null => {
+                          if (!cm || typeof cm !== 'object') return null;
+                          const c = cm as Record<string, unknown>;
+                          const text =
+                            typeof c.text === 'string' ? c.text.trim().slice(0, 360) : '';
+                          if (!text) return null;
+                          const tone =
+                            c.tone === 'fan' ||
+                            c.tone === 'stan' ||
+                            c.tone === 'netizen' ||
+                            c.tone === 'hater' ||
+                            c.tone === 'critic' ||
+                            c.tone === 'npc'
+                              ? c.tone
+                              : 'netizen';
+                          return {
+                            id:
+                              typeof c.id === 'string' && c.id.trim()
+                                ? c.id.trim()
+                                : `sb_rel_cm_${idx}_${cIdx}_${now}`,
+                            authorName:
+                              typeof c.authorName === 'string' && c.authorName.trim()
+                                ? c.authorName.trim().slice(0, 56)
+                                : 'Netizen',
+                            authorHandle:
+                              typeof c.authorHandle === 'string' && c.authorHandle.trim()
+                                ? c.authorHandle.trim().slice(0, 40)
+                                : '@showbiz',
+                            tone,
+                            ...(typeof c.badgeLabel === 'string' && c.badgeLabel.trim()
+                              ? { badgeLabel: c.badgeLabel.trim().slice(0, 36) }
+                              : {}),
+                            text,
+                            likes:
+                              typeof c.likes === 'number' && Number.isFinite(c.likes)
+                                ? Math.max(0, Math.round(c.likes))
+                                : 0,
+                            ...(c.likedByMc ? { likedByMc: true } : {}),
+                            createdAt:
+                              typeof c.createdAt === 'number' && Number.isFinite(c.createdAt)
+                                ? c.createdAt
+                                : now,
+                            ...(typeof c.storyTimeLabel === 'string' && c.storyTimeLabel.trim()
+                              ? { storyTimeLabel: c.storyTimeLabel.trim().slice(0, 40) }
+                              : {}),
+                            ...(c.isMc ? { isMc: true } : {}),
+                          };
+                        })
+                        .filter((x): x is ShowbizMusicComment => Boolean(x))
+                        .slice(0, 24),
+                    }
                   : {}),
               };
             })
@@ -9109,6 +9219,143 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             .slice(-60),
         }
       : {}),
+    ...(rec.youtubeMcCommentsByVideoKey &&
+    typeof rec.youtubeMcCommentsByVideoKey === 'object' &&
+    !Array.isArray(rec.youtubeMcCommentsByVideoKey)
+      ? (() => {
+          const out: Record<string, ShowbizMusicComment[]> = {};
+          for (const [k, list] of Object.entries(
+            rec.youtubeMcCommentsByVideoKey as Record<string, unknown>,
+          ).slice(0, 80)) {
+            if (!k || !Array.isArray(list)) continue;
+            const cleaned = list
+              .map((cm, cIdx): ShowbizMusicComment | null => {
+                if (!cm || typeof cm !== 'object') return null;
+                const c = cm as Record<string, unknown>;
+                const text =
+                  typeof c.text === 'string' ? c.text.trim().slice(0, 420) : '';
+                if (!text) return null;
+                return {
+                  id:
+                    typeof c.id === 'string' && c.id.trim()
+                      ? c.id.trim()
+                      : `sb_yt_mc_${cIdx}_${now}`,
+                  authorName:
+                    typeof c.authorName === 'string' && c.authorName.trim()
+                      ? c.authorName.trim().slice(0, 56)
+                      : 'Wavy',
+                  authorHandle:
+                    typeof c.authorHandle === 'string' && c.authorHandle.trim()
+                      ? c.authorHandle.trim().slice(0, 40)
+                      : '@wavy',
+                  tone: 'npc',
+                  badgeLabel:
+                    typeof c.badgeLabel === 'string' && c.badgeLabel.trim()
+                      ? c.badgeLabel.trim().slice(0, 36)
+                      : 'Chủ máy',
+                  text,
+                  likes:
+                    typeof c.likes === 'number' && Number.isFinite(c.likes)
+                      ? Math.max(0, Math.round(c.likes))
+                      : 1,
+                  ...(c.likedByMc ? { likedByMc: true } : {}),
+                  createdAt:
+                    typeof c.createdAt === 'number' && Number.isFinite(c.createdAt)
+                      ? c.createdAt
+                      : now,
+                  ...(typeof c.storyTimeLabel === 'string' && c.storyTimeLabel.trim()
+                    ? { storyTimeLabel: c.storyTimeLabel.trim().slice(0, 40) }
+                    : {}),
+                  isMc: true,
+                };
+              })
+              .filter((x): x is ShowbizMusicComment => Boolean(x))
+              .slice(0, 30);
+            if (cleaned.length > 0) out[k] = cleaned;
+          }
+          return Object.keys(out).length > 0
+            ? { youtubeMcCommentsByVideoKey: out }
+            : {};
+        })()
+      : {}),
+    ...(Array.isArray(rec.youtubeMcCommentHistory)
+      ? (() => {
+          const hist = rec.youtubeMcCommentHistory
+            .map((entry, idx) => {
+              if (!entry || typeof entry !== 'object') return null;
+              const o = entry as Record<string, unknown>;
+              const commentText =
+                typeof o.commentText === 'string'
+                  ? o.commentText.trim().slice(0, 420)
+                  : '';
+              const videoTitle =
+                typeof o.videoTitle === 'string'
+                  ? o.videoTitle.trim().slice(0, 180)
+                  : '';
+              const channelName =
+                typeof o.channelName === 'string'
+                  ? o.channelName.trim().slice(0, 80)
+                  : '';
+              if (!commentText || !videoTitle || !channelName) return null;
+              const source: 'trending' | 'music_release' =
+                o.source === 'music_release' ? 'music_release' : 'trending';
+              return {
+                id:
+                  typeof o.id === 'string' && o.id.trim()
+                    ? o.id.trim().slice(0, 72)
+                    : `yt_mc_act_${idx}_${now}`,
+                commentId:
+                  typeof o.commentId === 'string' && o.commentId.trim()
+                    ? o.commentId.trim().slice(0, 72)
+                    : `yt_mc_cm_${idx}_${now}`,
+                source,
+                videoId:
+                  typeof o.videoId === 'string' && o.videoId.trim()
+                    ? o.videoId.trim().slice(0, 80)
+                    : `vid_${idx}`,
+                videoTitle,
+                channelName,
+                ...(typeof o.channelHandle === 'string' && o.channelHandle.trim()
+                  ? { channelHandle: o.channelHandle.trim().slice(0, 56) }
+                  : {}),
+                ...(typeof o.videoRank === 'number' && Number.isFinite(o.videoRank)
+                  ? { videoRank: Math.max(1, Math.round(o.videoRank)) }
+                  : {}),
+                ...(typeof o.mcTrendingRank === 'number' &&
+                Number.isFinite(o.mcTrendingRank)
+                  ? { mcTrendingRank: Math.max(1, Math.round(o.mcTrendingRank)) }
+                  : {}),
+                ...(typeof o.mcTrendingTitle === 'string' &&
+                o.mcTrendingTitle.trim()
+                  ? { mcTrendingTitle: o.mcTrendingTitle.trim().slice(0, 140) }
+                  : {}),
+                commentText,
+                mcName:
+                  typeof o.mcName === 'string' && o.mcName.trim()
+                    ? o.mcName.trim().slice(0, 64)
+                    : 'Wavy',
+                mcHandle:
+                  typeof o.mcHandle === 'string' && o.mcHandle.trim()
+                    ? o.mcHandle.trim().slice(0, 48)
+                    : '@wavy',
+                ...(typeof o.storyDateLabel === 'string' && o.storyDateLabel.trim()
+                  ? { storyDateLabel: o.storyDateLabel.trim().slice(0, 48) }
+                  : {}),
+                ...(typeof o.storyClockMinutes === 'number' &&
+                Number.isFinite(o.storyClockMinutes)
+                  ? { storyClockMinutes: Math.trunc(o.storyClockMinutes) }
+                  : {}),
+                createdAt:
+                  typeof o.createdAt === 'number' && Number.isFinite(o.createdAt)
+                    ? o.createdAt
+                    : now,
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => Boolean(x))
+            .slice(0, 36);
+          return hist.length > 0 ? { youtubeMcCommentHistory: hist } : {};
+        })()
+      : {}),
   };
 }
 
@@ -9128,6 +9375,8 @@ export function hasSubstantialShowbizPhoneData(
   if ((phone.posts?.length || 0) > 0) return true;
   if ((phone.newsArticles?.length || 0) > 0) return true;
   if ((phone.beefs?.length || 0) > 0) return true;
+  if ((phone.youtubeMcCommentHistory?.length || 0) > 0) return true;
+  if (Object.keys(phone.youtubeMcCommentsByVideoKey || {}).length > 0) return true;
   if (Object.values(phone.dmThreads || {}).some((list) => list.length > 0)) return true;
   if ((phone.contacts?.length || 0) > 0) return true;
   return false;
@@ -9192,6 +9441,31 @@ export function mergeShowbizPhoneSafely(
     (base.phoneNotifications?.length || 0) >= (other.phoneNotifications?.length || 0)
       ? base.phoneNotifications
       : other.phoneNotifications;
+  const mergedYtMcArchive: Record<string, ShowbizMusicComment[]> | undefined =
+    base.youtubeMcCommentsByVideoKey || other.youtubeMcCommentsByVideoKey
+      ? {
+          ...(other.youtubeMcCommentsByVideoKey || {}),
+          ...(base.youtubeMcCommentsByVideoKey || {}),
+        }
+      : undefined;
+  const mergedYtMcHistory = (() => {
+    const combined = [
+      ...(base.youtubeMcCommentHistory || []),
+      ...(other.youtubeMcCommentHistory || []),
+    ];
+    if (combined.length === 0) return undefined;
+    const seen = new Set<string>();
+    const dedup = combined
+      .filter((item) => {
+        const k = item.commentId || item.id;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0))
+      .slice(0, 36);
+    return dedup.length > 0 ? dedup : undefined;
+  })();
 
   return {
     ...other,
@@ -9201,6 +9475,12 @@ export function mergeShowbizPhoneSafely(
     ...(mergedBeefs ? { beefs: mergedBeefs } : {}),
     ...(mergedPhoneNotifications
       ? { phoneNotifications: mergedPhoneNotifications }
+      : {}),
+    ...(mergedYtMcArchive
+      ? { youtubeMcCommentsByVideoKey: mergedYtMcArchive }
+      : {}),
+    ...(mergedYtMcHistory
+      ? { youtubeMcCommentHistory: mergedYtMcHistory }
       : {}),
     economy: base.economy || other.economy
       ? {
