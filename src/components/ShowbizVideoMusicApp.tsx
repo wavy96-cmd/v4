@@ -66,6 +66,11 @@ import {
   SHOWBIZ_LYRIC_BAR_PRESETS,
   sliceLyricsIntoFourBarBlocks,
 } from '../utils/showbizRegionEngine';
+import {
+  resolveMusicGenreProfile,
+  SHOWBIZ_MUSIC_GENRE_LABELS,
+  SHOWBIZ_MUSIC_GENRES,
+} from '../utils/showbizMusicGenres';
 import { useScrollActiveTabIntoView } from '../utils/useScrollActiveTabIntoView';
 import { VirtualList } from './VirtualList';
 
@@ -109,14 +114,7 @@ const TRENDING_CATEGORY_LABELS: Record<ShowbizTrendingCategory, string> = {
   interview: 'Phỏng vấn',
 };
 
-const GENRE_PRESETS = [
-  'Pop / R&B',
-  'Hip-Hop / Rap',
-  'Ballad / Acoustic',
-  'K-Pop / Dance',
-  'Indie / Synthpop',
-  'City Pop / Funk',
-];
+const GENRE_PRESETS = SHOWBIZ_MUSIC_GENRE_LABELS;
 
 function getToneLabel(tone: ShowbizFanCommentTone, badgeLabel?: string): string {
   if (badgeLabel) return badgeLabel;
@@ -2136,33 +2134,44 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
             <div className="space-y-1.5">
               <label className="block space-y-1">
                 <span className="text-[11px] font-semibold text-slate-300">
-                  Phong cách / Thể loại
+                  Phong cách / Thể loại (chọn nhanh hoặc tự nhập)
                 </span>
                 <input
                   type="text"
                   value={genreDraft}
                   onChange={(e) => setGenreDraft(e.target.value)}
                   maxLength={48}
-                  placeholder="VD: Pop / R&B, Hip-Hop, Ballad..."
+                  placeholder="VD: Ballad, Rage, Trap, Cloudrap, Drill, Jersey Club, West Coast..."
                   className="min-h-[38px] w-full rounded-xl bg-[#090f1d] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-rose-400/50"
                 />
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {GENRE_PRESETS.map((g) => (
+                {SHOWBIZ_MUSIC_GENRES.map((g) => (
                   <button
-                    key={g}
+                    key={g.id}
                     type="button"
-                    onClick={() => setGenreDraft(g)}
-                    className={`min-h-[30px] rounded-lg px-2.5 text-[11px] font-medium ring-1 ring-inset transition-colors whitespace-nowrap ${
-                      genreDraft === g
+                    onClick={() => setGenreDraft(g.label)}
+                    className={`min-h-[28px] rounded-lg px-2.5 text-[10.5px] font-medium ring-1 ring-inset transition-colors whitespace-nowrap ${
+                      genreDraft.toLowerCase() === g.label.toLowerCase()
                         ? 'bg-rose-500/22 text-rose-100 ring-rose-400/40'
                         : 'bg-white/[0.04] text-slate-300 ring-white/[0.08] hover:bg-white/[0.09]'
                     }`}
                   >
-                    {g}
+                    {g.shortLabel}
                   </button>
                 ))}
               </div>
+              {(() => {
+                const gp = resolveMusicGenreProfile(genreDraft);
+                return (
+                  <p className="rounded-lg bg-[#090f1d] px-2.5 py-1.5 text-[10.5px] leading-snug text-slate-300 ring-1 ring-inset ring-rose-400/20">
+                    <strong className="text-rose-200">
+                      {gp.label} ({gp.bpmRange}):
+                    </strong>{' '}
+                    {gp.vibeSummary}
+                  </p>
+                );
+              })()}
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">

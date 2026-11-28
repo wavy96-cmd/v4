@@ -62,6 +62,11 @@ import {
   SHOWBIZ_LYRIC_BAR_PRESETS,
   sliceLyricsIntoFourBarBlocks,
 } from '../utils/showbizRegionEngine';
+import {
+  resolveMusicGenreProfile,
+  SHOWBIZ_MUSIC_GENRE_LABELS,
+  SHOWBIZ_MUSIC_GENRES,
+} from '../utils/showbizMusicGenres';
 import { syncShowbizEcosystemFull } from '../utils/showbizSyncEngine';
 
 interface ShowbizDistributorAppProps {
@@ -97,14 +102,7 @@ const RELEASE_TYPE_LABELS: Record<ShowbizMusicReleaseType, string> = {
   live: 'Live Session',
 };
 
-const GENRE_PRESETS = [
-  'West Coast Hip-Hop / R&B',
-  'Pop / Alt-Pop',
-  'R&B / Neo-Soul',
-  'Trap / Melodic Rap',
-  'Indie / Synthpop',
-  'Ballad / Acoustic',
-];
+const GENRE_PRESETS = SHOWBIZ_MUSIC_GENRE_LABELS;
 
 interface DraftEpTrack {
   id: string;
@@ -1122,34 +1120,48 @@ export const ShowbizDistributorApp: React.FC<ShowbizDistributorAppProps> =
                 </div>
               </label>
 
-              <label className="block space-y-1">
-                <span className="text-[11px] font-semibold text-slate-300">
-                  Thể loại âm nhạc
-                </span>
-                <input
-                  type="text"
-                  value={genre}
-                  onChange={(e) => setGenre(e.target.value)}
-                  maxLength={48}
-                  className="min-h-[38px] w-full rounded-xl bg-[#090f1d] px-3 text-xs text-slate-100 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
-                />
+              <div className="space-y-1.5">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-300">
+                    Thể loại âm nhạc (chọn nhanh hoặc tự nhập)
+                  </span>
+                  <input
+                    type="text"
+                    value={genre}
+                    onChange={(e) => setGenre(e.target.value)}
+                    maxLength={48}
+                    placeholder="VD: Ballad, Rage, Trap, Cloudrap, Drill, Jersey Club..."
+                    className="min-h-[38px] w-full rounded-xl bg-[#090f1d] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-indigo-400/50"
+                  />
+                </label>
                 <div className="flex flex-wrap gap-1 pt-0.5">
-                  {GENRE_PRESETS.slice(0, 3).map((g) => (
+                  {SHOWBIZ_MUSIC_GENRES.map((g) => (
                     <button
-                      key={g}
+                      key={g.id}
                       type="button"
-                      onClick={() => setGenre(g)}
-                      className={`rounded-md px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset ${
-                        genre === g
+                      onClick={() => setGenre(g.label)}
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset transition-colors ${
+                        genre.toLowerCase() === g.label.toLowerCase()
                           ? 'bg-fuchsia-500/25 text-fuchsia-100 ring-fuchsia-400/45'
-                          : 'bg-white/[0.04] text-slate-400 ring-white/[0.07] hover:text-slate-200'
+                          : 'bg-white/[0.04] text-slate-300 ring-white/[0.08] hover:bg-white/[0.1] hover:text-white'
                       }`}
                     >
-                      {g.split(' / ')[0]}
+                      {g.shortLabel}
                     </button>
                   ))}
                 </div>
-              </label>
+                {(() => {
+                  const gp = resolveMusicGenreProfile(genre);
+                  return (
+                    <div className="rounded-lg bg-[#091020] px-2.5 py-1.5 text-[10px] leading-snug text-slate-300 ring-1 ring-inset ring-fuchsia-400/20">
+                      <span className="font-bold text-fuchsia-200">
+                        {gp.label} ({gp.bpmRange}):
+                      </span>{' '}
+                      {gp.vibeSummary}
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
 
             {/* Platform Target Toggles */}

@@ -39,7 +39,16 @@ import {
   getStoryClockStamp,
 } from './storyClock';
 import { processPendingRapidLikesIntoThreads } from './showbizThreadsEngine';
-import type { ShowbizPhoneToStoryEvent } from '../types/ark';
+import {
+  advanceShowbizBeefsByStoryClock,
+  computeActiveBeefFameMultiplier,
+} from './showbizBeefEngine';
+import { resolveMusicGenreProfile } from './showbizMusicGenres';
+import { detectAndIngestStoryNpcPhoneActivity } from './showbizPhoneNotifications';
+import type {
+  ShowbizPhoneNotificationItem,
+  ShowbizPhoneToStoryEvent,
+} from '../types/ark';
 
 export interface ShowbizFullSyncResult {
   nextPhone: ShowbizPhoneState;
@@ -1342,6 +1351,7 @@ export interface ShowbizStoryClockSyncResult {
   dayRolledOver: boolean;
   addedNewsCount: number;
   addedPostsCount: number;
+  newNotifications?: ShowbizPhoneNotificationItem[];
 }
 
 /**
@@ -1549,16 +1559,30 @@ export function syncShowbizPhoneWithStoryClockAndState(
     return dayRolledOver || evDayMoved || evMinsElapsed;
   });
 
-  // Nếu chưa sang ngày mới, chưa đổi địa điểm, chưa có thành tích/kinh tế mới và không cần neo dữ liệu cũ -> return sớm
+  const clockProgressed = elapsedMinutes >= 5;
+  const shouldTickStreamsAndBeef = elapsedMinutes >= 30 || dayRolledOver;
+  const latestTurn =
+    (state.turns || []).length > 0
+      ? state.turns[state.turns.length - 1]
+      : undefined;
+  const npcActivityPreview = detectAndIngestStoryNpcPhoneActivity(
+    state,
+    phone,
+    latestTurn,
+  );
+
+  // Nếu đồng hồ chưa tiến lên, chưa sang ngày mới, chưa có tin/comment NPC và không có thay đổi nào -> return sớm
   if (
     !isFirstAnchor &&
+    !clockProgressed &&
     !dayRolledOver &&
     !locationChanged &&
     !postsChanged &&
     !newsChanged &&
     !achievementsChanged &&
     !economyTouched &&
-    !hasPendingThreadsOnClock
+    !hasPendingThreadsOnClock &&
+    !npcActivityPreview.changed
   ) {
     return {
       nextPhone: phone,
@@ -1566,6 +1590,7 @@ export function syncShowbizPhoneWithStoryClockAndState(
       dayRolledOver: false,
       addedNewsCount: 0,
       addedPostsCount: 0,
+      newNotifications: [] as ShowbizPhoneNotificationItem[],
     };
   }
 
@@ -1719,12 +1744,88 @@ export function syncShowbizPhoneWithStoryClockAndState(
     }
   }
 
+  // Advance active Beefs & passive genre/beef-boosted streaming momentum as time flows (including NPC cutscenes!)
+  if (shouldTickStreamsAndBeef) {
+    const beefTick = advanceShowbizBeefsByStoryClock(
+      state,
+      nextPhone,
+      Math.max(30, elapsedMinutes),
+      dayRolledOver,
+    );
+    if (beefTick.changed) {
+      nextPhone = beefTick.nextPhone;
+    }
+
+    const activeBeefMeta = computeActiveBeefFameMultiplier(nextPhone);
+    const hoursElapsed = Math.min(24, Math.max(0.5, elapsedMinutes / 60));
+    if ((nextPhone.musicReleases || []).length > 0) {
+      let totalNewStreams = 0;
+      const updatedReleases = (nextPhone.musicReleases || []).map((rel, idx) => {
+        if (idx > 4) return rel;
+        const genreProf = resolveMusicGenreProfile(rel.genre);
+        const dailyBase = Math.max(
+          1_200,
+          rel.spotifyDailyStreams || Math.round((rel.spotifyStreams || 8_000) * 0.08),
+        );
+        const addStreams = Math.max(
+          50,
+          Math.round(
+            (dailyBase / 24) *
+              hoursElapsed *
+              genreProf.viralAffinity *
+              activeBeefMeta.multiplier *
+              (idx === 0 ? 1 : 0.45),
+          ),
+        );
+        totalNewStreams += addStreams;
+        return {
+          ...rel,
+          spotifyStreams: (rel.spotifyStreams || 0) + addStreams,
+          viewsCount: (rel.viewsCount || 0) + Math.round(addStreams * 0.48),
+          likesCount: (rel.likesCount || 0) + Math.round(addStreams * 0.045),
+        };
+      });
+      nextPhone = {
+        ...nextPhone,
+        musicReleases: updatedReleases,
+        ...(nextPhone.creatorStats && totalNewStreams > 0
+          ? {
+              creatorStats: {
+                ...nextPhone.creatorStats,
+                spotifyMonthlyListeners:
+                  (nextPhone.creatorStats.spotifyMonthlyListeners || 0) +
+                  Math.round(totalNewStreams * 0.16),
+                instaFollowers:
+                  (nextPhone.creatorStats.instaFollowers || 0) +
+                  Math.round(totalNewStreams * 0.018 * activeBeefMeta.multiplier),
+              },
+            }
+          : {}),
+      };
+    }
+  }
+
+  // Detect & ingest NPC DM messages or comments on Wavy's MXH posts from the latest turn / NPC cutscene
+  let newNotifications: ShowbizPhoneNotificationItem[] = [];
+  if (npcActivityPreview.changed) {
+    const ingested = detectAndIngestStoryNpcPhoneActivity(
+      state,
+      nextPhone,
+      latestTurn,
+    );
+    if (ingested.changed) {
+      nextPhone = ingested.nextPhone;
+      newNotifications = ingested.newNotifications;
+    }
+  }
+
   return {
     nextPhone,
     changed: true,
     dayRolledOver,
     addedNewsCount,
     addedPostsCount,
+    newNotifications,
   };
 }
 

@@ -41,6 +41,10 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import {
+  resolveMusicGenreProfile,
+  SHOWBIZ_MUSIC_GENRES,
+} from '../utils/showbizMusicGenres';
 import type {
   ArkState,
   PersonalGarageVehicle,
@@ -3235,10 +3239,38 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                           type="text"
                           value={wavGenre}
                           onChange={(e) => setWavGenre(e.target.value)}
-                          placeholder="Thể loại (VD: R&B, Rap)"
+                          placeholder="Thể loại (Ballad, Rage, Trap, Cloudrap...)"
                           className="rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 text-[11.5px] text-white placeholder-slate-500 focus:border-rose-400/50 focus:outline-none"
                         />
                       </div>
+
+                      <div className="flex flex-wrap gap-1">
+                        {SHOWBIZ_MUSIC_GENRES.map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() => setWavGenre(g.label)}
+                            className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-semibold ring-1 ring-inset ${
+                              wavGenre.toLowerCase() === g.label.toLowerCase()
+                                ? 'bg-rose-500/25 text-rose-100 ring-rose-400/45'
+                                : 'bg-white/[0.05] text-slate-300 ring-white/[0.08] hover:bg-white/[0.12]'
+                            }`}
+                          >
+                            {g.shortLabel}
+                          </button>
+                        ))}
+                      </div>
+                      {(() => {
+                        const gp = resolveMusicGenreProfile(wavGenre);
+                        return (
+                          <p className="text-[10px] leading-snug text-slate-400">
+                            <span className="font-semibold text-rose-200">
+                              {gp.label} ({gp.bpmRange}):
+                            </span>{' '}
+                            {gp.vibeSummary}
+                          </p>
+                        );
+                      })()}
 
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-300">

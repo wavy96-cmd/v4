@@ -160,6 +160,7 @@ import {
   syncContractsAndBrandStockWithStory,
 } from '../utils/showbizContracts';
 import { syncShowbizPhoneWithStoryClockAndState } from '../utils/showbizSyncEngine';
+import { countShowbizPhoneUnread } from '../utils/showbizPhoneNotifications';
 import { formatUsd } from '../utils/showbizEconomy';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
 import { useHorizontalDragScroll } from '../utils/useHorizontalDragScroll';
@@ -1487,6 +1488,16 @@ export const ChatView = memo(function ChatView({
     count: number;
   } | null>(null);
   const storyContractToastTimerRef = useRef<number | null>(null);
+  const [phoneActivityToast, setPhoneActivityToast] = useState<{
+    id: string;
+    kind: 'dm' | 'group' | 'post_comment' | 'beef' | 'threads';
+    senderName: string;
+    preview: string;
+    totalUnread: number;
+  } | null>(null);
+  const phoneActivityToastTimerRef = useRef<number | null>(null);
+  const lastSeenPhoneNotifIdRef = useRef<string | null>(null);
+  const phoneNotifInitRef = useRef<boolean>(false);
   const chatAppStateRef = useRef(appState);
   chatAppStateRef.current = appState;
   const bgContractSyncSigRef = useRef<string>('');
@@ -1499,6 +1510,19 @@ export const ChatView = memo(function ChatView({
       appState.showbizPhone?.economy?.lastContractsViewedAt,
     ],
   );
+
+  const phoneUnread = useMemo(
+    () => countShowbizPhoneUnread(appState.showbizPhone),
+    [
+      appState.showbizPhone?.contacts,
+      appState.showbizPhone?.groups,
+      appState.showbizPhone?.posts,
+      appState.showbizPhone?.phoneNotifications,
+    ],
+  );
+
+  const totalPhoneAlertCount =
+    phoneUnread.totalAllUnread + unreadContractOffersCount;
 
   const handleClearPhoneRequestedTab = useCallback(() => {
     setPhoneRequestedTab(null);
@@ -1514,13 +1538,74 @@ export const ChatView = memo(function ChatView({
     openUtilityScreen('showbiz_phone');
   }, [openUtilityScreen]);
 
+  const handleOpenPhoneFromActivityToast = useCallback(
+    (kind: 'dm' | 'group' | 'post_comment' | 'beef' | 'threads') => {
+      if (phoneActivityToastTimerRef.current !== null) {
+        window.clearTimeout(phoneActivityToastTimerRef.current);
+        phoneActivityToastTimerRef.current = null;
+      }
+      setPhoneActivityToast(null);
+      const targetTab: ShowbizPhoneTab =
+        kind === 'dm'
+          ? 'dm'
+          : kind === 'group'
+            ? 'groups'
+            : kind === 'beef'
+              ? 'beef'
+              : kind === 'threads'
+                ? 'threads'
+                : 'social';
+      setPhoneRequestedTab({ tab: targetTab, nonce: Date.now() });
+      openUtilityScreen('showbiz_phone');
+    },
+    [openUtilityScreen],
+  );
+
   useEffect(() => {
     return () => {
       if (storyContractToastTimerRef.current !== null) {
         window.clearTimeout(storyContractToastTimerRef.current);
       }
+      if (phoneActivityToastTimerRef.current !== null) {
+        window.clearTimeout(phoneActivityToastTimerRef.current);
+      }
     };
   }, []);
+
+  // Live floating toast whenever an NPC sends a DM / group message or comments on Wavy's MXH post (including during NPC cutscenes)
+  useEffect(() => {
+    if (!isHydrated) return;
+    const latest = phoneUnread.latestUnreadNotification;
+    if (!phoneNotifInitRef.current) {
+      phoneNotifInitRef.current = true;
+      lastSeenPhoneNotifIdRef.current = latest?.id || null;
+      return;
+    }
+    if (!latest) return;
+    if (lastSeenPhoneNotifIdRef.current === latest.id) return;
+    lastSeenPhoneNotifIdRef.current = latest.id;
+    if (activeUtility === 'showbiz_phone') return;
+
+    if (phoneActivityToastTimerRef.current !== null) {
+      window.clearTimeout(phoneActivityToastTimerRef.current);
+    }
+    setPhoneActivityToast({
+      id: latest.id,
+      kind: latest.kind,
+      senderName: latest.senderName,
+      preview: latest.preview,
+      totalUnread: phoneUnread.totalAllUnread,
+    });
+    phoneActivityToastTimerRef.current = window.setTimeout(() => {
+      setPhoneActivityToast(null);
+      phoneActivityToastTimerRef.current = null;
+    }, 6500);
+  }, [
+    isHydrated,
+    activeUtility,
+    phoneUnread.latestUnreadNotification,
+    phoneUnread.totalAllUnread,
+  ]);
 
   // Background non-blocking story -> contract offer watcher (paused while streaming, hydrating, or when phone is open)
   useEffect(() => {
@@ -4372,17 +4457,33 @@ export const ChatView = memo(function ChatView({
                   <button
                     type="button"
                     onClick={() => openUtilityScreen('showbiz_phone')}
-                    title="Mở Điện thoại Showbiz (DM, Chat nhóm, MXH, Hợp đồng)"
+                    title="Mở Điện thoại Showbiz (DM, Chat nhóm, MXH, Beef, Hợp đồng)"
                     aria-label="Mở Điện thoại Showbiz"
-                    className="relative inline-flex min-h-[38px] sm:min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-500/14 px-2.5 sm:px-3 text-xs font-semibold text-amber-100 ring-1 ring-inset ring-amber-400/30 transition-colors hover:bg-amber-500/22 active:scale-[0.98] whitespace-nowrap"
+                    className={`relative inline-flex min-h-[38px] sm:min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs font-semibold ring-1 ring-inset transition-colors active:scale-[0.98] whitespace-nowrap ${
+                      phoneUnread.totalInboxUnread > 0
+                        ? 'bg-rose-500/18 text-rose-100 ring-rose-400/45 hover:bg-rose-500/26'
+                        : 'bg-amber-500/14 text-amber-100 ring-amber-400/30 hover:bg-amber-500/22'
+                    }`}
                   >
-                    <Smartphone className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                    <Smartphone
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        phoneUnread.totalInboxUnread > 0
+                          ? 'text-rose-300'
+                          : 'text-amber-300'
+                      }`}
+                    />
                     <span>Điện thoại</span>
-                    {unreadContractOffersCount > 0 && (
-                      <span className="inline-flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-slate-950 tabular-nums">
-                        {unreadContractOffersCount > 99
+                    {totalPhoneAlertCount > 0 && (
+                      <span
+                        className={`inline-flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-extrabold tabular-nums ${
+                          phoneUnread.totalInboxUnread > 0
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-amber-400 text-slate-950'
+                        }`}
+                      >
+                        {totalPhoneAlertCount > 99
                           ? '99+'
-                          : unreadContractOffersCount}
+                          : totalPhoneAlertCount}
                       </span>
                     )}
                   </button>
@@ -4431,16 +4532,41 @@ export const ChatView = memo(function ChatView({
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5 text-xs font-semibold">
                                   <span>Điện thoại Showbiz</span>
-                                  {unreadContractOffersCount > 0 && (
-                                    <span className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[9.5px] font-extrabold text-slate-950 tabular-nums">
-                                      {unreadContractOffersCount}
+                                  {totalPhoneAlertCount > 0 && (
+                                    <span
+                                      className={`inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full px-1 text-[9.5px] font-extrabold tabular-nums ${
+                                        phoneUnread.totalInboxUnread > 0
+                                          ? 'bg-rose-500 text-white'
+                                          : 'bg-amber-400 text-slate-950'
+                                      }`}
+                                    >
+                                      {totalPhoneAlertCount > 99
+                                        ? '99+'
+                                        : totalPhoneAlertCount}
                                     </span>
                                   )}
                                 </div>
                                 <div className="truncate text-[11px] text-slate-400 tabular-nums">
-                                  {unreadContractOffersCount > 0
-                                    ? `${unreadContractOffersCount} lời mời hợp đồng mới · ${appState.showbizPhone?.contacts?.length || 0} liên hệ`
-                                    : `DM · Chat nhóm · MXH (${appState.showbizPhone?.contacts?.length || 0} liên hệ)`}
+                                  {phoneUnread.totalInboxUnread > 0
+                                    ? [
+                                        phoneUnread.dmUnread > 0
+                                          ? `${phoneUnread.dmUnread} DM mới`
+                                          : '',
+                                        phoneUnread.groupUnread > 0
+                                          ? `${phoneUnread.groupUnread} tin nhóm`
+                                          : '',
+                                        phoneUnread.commentUnread > 0
+                                          ? `${phoneUnread.commentUnread} bình luận MXH`
+                                          : '',
+                                        unreadContractOffersCount > 0
+                                          ? `${unreadContractOffersCount} hợp đồng`
+                                          : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')
+                                    : unreadContractOffersCount > 0
+                                      ? `${unreadContractOffersCount} lời mời hợp đồng mới · ${appState.showbizPhone?.contacts?.length || 0} liên hệ`
+                                      : `DM · Chat nhóm · MXH · Beef (${appState.showbizPhone?.contacts?.length || 0} liên hệ)`}
                                 </div>
                               </div>
                             </div>
@@ -6865,6 +6991,57 @@ export const ChatView = memo(function ChatView({
                 type="button"
                 onClick={() => setStoryContractToast(null)}
                 aria-label="Đóng thông báo lời mời hợp đồng"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-white/[0.08] hover:text-slate-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
+      {/* Compact Non-Blocking Floating Toast when NPC Messages or Comments on Wavy's Post (even during Cutscenes) */}
+      {phoneActivityToast &&
+        activeUtility !== 'showbiz_phone' &&
+        createPortal(
+          <div
+            role="status"
+            aria-live="polite"
+            className="ark-toast-enter pointer-events-none fixed inset-x-3 top-16 z-[86] flex justify-center sm:inset-x-auto sm:right-4 sm:top-20 sm:justify-end"
+          >
+            <div className="pointer-events-auto flex w-full max-w-[368px] items-center gap-2.5 rounded-2xl border border-rose-400/45 bg-[#0d1527]/96 px-3 py-2.5 shadow-xl">
+              <button
+                type="button"
+                onClick={() =>
+                  handleOpenPhoneFromActivityToast(phoneActivityToast.kind)
+                }
+                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+              >
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/20 text-rose-300 ring-1 ring-inset ring-rose-400/40">
+                  <Smartphone className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-xs font-bold text-rose-100">
+                      {phoneActivityToast.kind === 'dm'
+                        ? `Tin nhắn mới từ ${phoneActivityToast.senderName}`
+                        : phoneActivityToast.kind === 'group'
+                          ? `Tin nhắn nhóm · ${phoneActivityToast.senderName}`
+                          : phoneActivityToast.kind === 'beef'
+                            ? `Biến Beef · ${phoneActivityToast.senderName}`
+                            : phoneActivityToast.kind === 'threads'
+                              ? `Threads nóng · ${phoneActivityToast.senderName}`
+                              : `${phoneActivityToast.senderName} vừa bình luận bài của bạn`}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-slate-300">
+                    “{phoneActivityToast.preview}” · Bấm mở điện thoại
+                  </div>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPhoneActivityToast(null)}
+                aria-label="Đóng thông báo điện thoại"
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-white/[0.08] hover:text-slate-100"
               >
                 <X className="h-3.5 w-3.5" />

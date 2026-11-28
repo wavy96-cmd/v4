@@ -62,6 +62,7 @@ import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { useViewportLazyLoad } from '../hooks/useViewportLazyLoad';
 import { ShowbizArtistProfileView } from './ShowbizArtistProfileView';
 import { ShowbizBankBusinessApp } from './ShowbizBankBusinessApp';
+import { ShowbizBeefApp } from './ShowbizBeefApp';
 import {
   ShowbizChartsMarketApp,
   type MarketSubTab,
@@ -192,6 +193,11 @@ import {
   type ShowbizIncomingFocus,
   type ShowbizMemoryExtractionResult,
 } from '../utils/showbizPhone';
+import { computeActiveBeefFameMultiplier } from '../utils/showbizBeefEngine';
+import {
+  markAllPhoneNotificationsAsRead,
+  markPostCommentsAsRead,
+} from '../utils/showbizPhoneNotifications';
 import {
   compressAvatarSourceTo128,
   createDefaultShowbizPhoneState,
@@ -214,6 +220,7 @@ export type ShowbizPhoneTab =
   | 'groups'
   | 'social'
   | 'threads'
+  | 'beef'
   | 'npc_finder'
   | 'video_music'
   | 'spotify'
@@ -1286,6 +1293,7 @@ const ShowbizSocialPostRow = React.memo(function ShowbizSocialPostRow({
   onShareToDm,
   onSubmitComment,
   onOpenArtistProfile,
+  onMarkPostCommentsRead,
 }: {
   post: ShowbizPhonePost;
   storyClock?: StoryClockState;
@@ -1312,6 +1320,7 @@ const ShowbizSocialPostRow = React.memo(function ShowbizSocialPostRow({
   onShareToDm: (post: ShowbizPhonePost) => void;
   onSubmitComment: (post: ShowbizPhonePost, commentText: string) => void;
   onOpenArtistProfile: (target: ArtistProfileTarget) => void;
+  onMarkPostCommentsRead?: (postId: string) => void;
 }) {
   const [localCommentDraft, setLocalCommentDraft] = useState('');
   const isDramaPost = isShowbizDramaPost(post);
@@ -1679,10 +1688,38 @@ const ShowbizSocialPostRow = React.memo(function ShowbizSocialPostRow({
             <span>{formatCompactCount(post.shares || 0)}</span>
           </button>
 
-          <span className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl bg-white/[0.04] px-2.5 text-xs font-medium text-slate-300 tabular-nums whitespace-nowrap">
-            <MessageCircle className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+          <button
+            type="button"
+            onClick={() => {
+              if ((post.unreadCommentCount || 0) > 0) {
+                onMarkPostCommentsRead?.(post.id);
+              }
+            }}
+            title={
+              (post.unreadCommentCount || 0) > 0
+                ? 'Bấm để đánh dấu đã đọc bình luận mới trên bài đăng này'
+                : 'Số lượng bình luận'
+            }
+            className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium tabular-nums whitespace-nowrap transition-colors ${
+              (post.unreadCommentCount || 0) > 0
+                ? 'bg-rose-500/20 text-rose-100 ring-1 ring-inset ring-rose-400/45 hover:bg-rose-500/30'
+                : 'bg-white/[0.04] text-slate-300'
+            }`}
+          >
+            <MessageCircle
+              className={`h-3.5 w-3.5 shrink-0 ${
+                (post.unreadCommentCount || 0) > 0
+                  ? 'text-rose-300'
+                  : 'text-sky-300'
+              }`}
+            />
             <span>{post.comments.length}</span>
-          </span>
+            {(post.unreadCommentCount || 0) > 0 && (
+              <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-white">
+                +{post.unreadCommentCount} mới
+              </span>
+            )}
+          </button>
 
           <button
             type="button"
@@ -3698,9 +3735,11 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
   const unreadSummary = useMemo(() => {
     let dmUnread = 0;
     let groupUnread = 0;
+    let commentUnread = 0;
+    let beefUnread = 0;
     const items: Array<{
       id: string;
-      targetType: 'dm' | 'group';
+      targetType: 'dm' | 'group' | 'post_comment' | 'beef';
       targetId: string;
       targetName: string;
       senderName: string;
@@ -3757,14 +3796,52 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       });
     }
 
+    for (const p of phone.posts || []) {
+      if (!p.isMc) continue;
+      const cnt = p.unreadCommentCount || 0;
+      if (cnt <= 0) continue;
+      commentUnread += cnt;
+      const npcComments = (p.comments || []).filter((cm) => !cm.isMc);
+      const latestCm = npcComments[npcComments.length - 1];
+      items.push({
+        id: `unread_cm_${p.id}`,
+        targetType: 'post_comment',
+        targetId: p.id,
+        targetName: 'Bình luận bài đăng MXH',
+        senderName: latestCm?.authorName || 'NPC Showbiz',
+        sourceLabel: 'Comment MXH',
+        preview: latestCm?.text || p.content || 'Có bình luận mới trên bài của bạn',
+        count: cnt,
+        createdAt: latestCm?.createdAt || p.createdAt || 0,
+      });
+    }
+
+    for (const n of phone.phoneNotifications || []) {
+      if (n.read || n.kind !== 'beef') continue;
+      beefUnread += 1;
+      items.push({
+        id: `unread_beef_${n.id}`,
+        targetType: 'beef',
+        targetId: n.targetId || n.id,
+        targetName: n.targetTitle || `Beef · ${n.senderName}`,
+        senderName: n.senderName,
+        sourceLabel: 'Beef nóng',
+        preview: n.preview,
+        count: 1,
+        createdAt: n.createdAt || 0,
+      });
+    }
+
     items.sort((a, b) => b.createdAt - a.createdAt);
     return {
       dmUnread,
       groupUnread,
-      total: dmUnread + groupUnread,
-      items: items.slice(0, 6),
+      commentUnread,
+      beefUnread,
+      total: dmUnread + groupUnread + commentUnread + beefUnread,
+      items: items.slice(0, 8),
     };
-  }, [cleanContacts, phone.dmThreads, phone.groups]);
+  }, [cleanContacts, phone.dmThreads, phone.groups, phone.posts, phone.phoneNotifications]);
 
   const selectedContact = useMemo(
     () =>
@@ -5049,6 +5126,9 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         { mode: 'initial', includeImage: Boolean(imageData) },
       );
       if (res.ok && (res.comments?.length || res.likeDelta || res.shareDelta)) {
+        const addedNpcComments = (res.comments || []).filter((cm) => !cm.isMc);
+        const latestCm = addedNpcComments[addedNpcComments.length - 1];
+        const stamp = getStoryClockStamp(storyClock);
         onUpdatePhone((prev) => ({
           ...prev,
           posts: prev.posts.map((p) =>
@@ -5058,9 +5138,30 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                   likes: p.likes + (res.likeDelta || 0),
                   shares: (p.shares || 0) + (res.shareDelta || 0),
                   comments: [...p.comments, ...(res.comments || [])],
+                  unreadCommentCount:
+                    (p.unreadCommentCount || 0) + addedNpcComments.length ||
+                    undefined,
                 }
               : p,
           ),
+          phoneNotifications:
+            latestCm && addedNpcComments.length > 0
+              ? [
+                  {
+                    id: `notif_cm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    kind: 'post_comment' as const,
+                    senderName: latestCm.authorName,
+                    senderHandle: latestCm.authorHandle,
+                    preview: latestCm.text.slice(0, 120),
+                    targetId: newPost.id,
+                    targetTitle: newPost.content.slice(0, 48),
+                    read: false,
+                    createdAt: Date.now(),
+                    storyDateLabel: stamp.dateLabel,
+                  },
+                  ...(prev.phoneNotifications || []),
+                ].slice(0, 40)
+              : prev.phoneNotifications,
         }));
       }
     } finally {
@@ -5334,7 +5435,13 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
     onUpdatePhone((prev) => ({
       ...prev,
       posts: prev.posts.map((p) =>
-        p.id === post.id ? { ...p, comments: [...p.comments, mcComment] } : p,
+        p.id === post.id
+          ? {
+              ...p,
+              comments: [...p.comments, mcComment],
+              unreadCommentCount: undefined,
+            }
+          : p,
       ),
     }));
 
@@ -5349,6 +5456,9 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         { mode: 'comment_reply', includeImage: Boolean(updatedPost.imageData) },
       );
       if (res.ok && res.comments?.length) {
+        const addedNpcComments = res.comments.filter((cm) => !cm.isMc);
+        const latestCm = addedNpcComments[addedNpcComments.length - 1];
+        const stamp = getStoryClockStamp(storyClock);
         onUpdatePhone((prev) => ({
           ...prev,
           posts: prev.posts.map((p) =>
@@ -5358,9 +5468,31 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                   likes: p.likes + (res.likeDelta || 0),
                   shares: (p.shares || 0) + (res.shareDelta || 0),
                   comments: [...p.comments, ...res.comments!],
+                  unreadCommentCount: p.isMc
+                    ? (p.unreadCommentCount || 0) + addedNpcComments.length ||
+                      undefined
+                    : p.unreadCommentCount,
                 }
               : p,
           ),
+          phoneNotifications:
+            post.isMc && latestCm && addedNpcComments.length > 0
+              ? [
+                  {
+                    id: `notif_cm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    kind: 'post_comment' as const,
+                    senderName: latestCm.authorName,
+                    senderHandle: latestCm.authorHandle,
+                    preview: latestCm.text.slice(0, 120),
+                    targetId: post.id,
+                    targetTitle: post.content.slice(0, 48),
+                    read: false,
+                    createdAt: Date.now(),
+                    storyDateLabel: stamp.dateLabel,
+                  },
+                  ...(prev.phoneNotifications || []),
+                ].slice(0, 40)
+              : prev.phoneNotifications,
         }));
       }
     } finally {
@@ -5394,6 +5526,9 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         return;
       }
       const refreshedAt = Date.now();
+      const addedNpcComments = (res.comments || []).filter((cm) => !cm.isMc);
+      const latestCm = addedNpcComments[addedNpcComments.length - 1];
+      const stamp = getStoryClockStamp(storyClock);
       onUpdatePhone((prev) => ({
         ...prev,
         posts: prev.posts.map((p) => {
@@ -5408,9 +5543,31 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
             likes: p.likes + (res.likeDelta || 0),
             shares: (p.shares || 0) + (res.shareDelta || 0),
             comments: nextComments,
+            unreadCommentCount: p.isMc
+              ? (p.unreadCommentCount || 0) + addedNpcComments.length ||
+                undefined
+              : p.unreadCommentCount,
             lastRefreshedAt: refreshedAt,
           };
         }),
+        phoneNotifications:
+          post.isMc && latestCm && addedNpcComments.length > 0
+            ? [
+                {
+                  id: `notif_cm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  kind: 'post_comment' as const,
+                  senderName: latestCm.authorName,
+                  senderHandle: latestCm.authorHandle,
+                  preview: latestCm.text.slice(0, 120),
+                  targetId: post.id,
+                  targetTitle: post.content.slice(0, 48),
+                  read: false,
+                  createdAt: refreshedAt,
+                  storyDateLabel: stamp.dateLabel,
+                },
+                ...(prev.phoneNotifications || []),
+              ].slice(0, 40)
+            : prev.phoneNotifications,
       }));
       notify(
         post.imageData
@@ -5511,38 +5668,50 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
 
   const markContactRead = (contactId: string) => {
     const target = phone.contacts.find((c) => c.id === contactId);
-    if (!target || !target.unreadCount) return;
+    const hasUnreadNotif = (phone.phoneNotifications || []).some(
+      (n) => !n.read && n.kind === 'dm' && n.targetId === contactId,
+    );
+    if ((!target || !target.unreadCount) && !hasUnreadNotif) return;
     onUpdatePhone((prev) => ({
       ...prev,
       contacts: prev.contacts.map((c) =>
         c.id === contactId ? { ...c, unreadCount: undefined } : c,
+      ),
+      phoneNotifications: (prev.phoneNotifications || []).map((n) =>
+        !n.read && n.kind === 'dm' && n.targetId === contactId
+          ? { ...n, read: true }
+          : n,
       ),
     }));
   };
 
   const markGroupRead = (groupId: string) => {
     const target = phone.groups.find((g) => g.id === groupId);
-    if (!target || !target.unreadCount) return;
+    const hasUnreadNotif = (phone.phoneNotifications || []).some(
+      (n) => !n.read && n.kind === 'group' && n.targetId === groupId,
+    );
+    if ((!target || !target.unreadCount) && !hasUnreadNotif) return;
     onUpdatePhone((prev) => ({
       ...prev,
       groups: prev.groups.map((g) =>
         g.id === groupId ? { ...g, unreadCount: undefined } : g,
       ),
+      phoneNotifications: (prev.phoneNotifications || []).map((n) =>
+        !n.read && n.kind === 'group' && n.targetId === groupId
+          ? { ...n, read: true }
+          : n,
+      ),
     }));
+  };
+
+  const markPostCommentsRead = (postId: string) => {
+    onUpdatePhone((prev) => markPostCommentsAsRead(prev, postId));
   };
 
   const handleMarkAllIncomingRead = () => {
     if (unreadSummary.total <= 0) return;
-    onUpdatePhone((prev) => ({
-      ...prev,
-      contacts: prev.contacts.map((c) =>
-        c.unreadCount ? { ...c, unreadCount: undefined } : c,
-      ),
-      groups: prev.groups.map((g) =>
-        g.unreadCount ? { ...g, unreadCount: undefined } : g,
-      ),
-    }));
-    notify('Đã đánh dấu đã đọc toàn bộ tin nhắn đến.', 'info');
+    onUpdatePhone((prev) => markAllPhoneNotificationsAsRead(prev));
+    notify('Đã đánh dấu đã đọc toàn bộ thông báo & tin nhắn chưa đọc.', 'info');
   };
 
   const handleCheckIncomingMessages = async (
@@ -5594,7 +5763,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
   };
 
   const handleOpenUnreadItem = (item: {
-    targetType: 'dm' | 'group';
+    targetType: 'dm' | 'group' | 'post_comment' | 'beef';
     targetId: string;
   }) => {
     if (item.targetType === 'dm') {
@@ -5606,11 +5775,24 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       setMobileDmThreadOpen(true);
       setShowContactMemories(false);
       markContactRead(item.targetId);
-    } else {
+    } else if (item.targetType === 'group') {
       setActiveTab('groups');
       setSelectedGroupId(item.targetId);
       setMobileGroupOpen(true);
       markGroupRead(item.targetId);
+    } else if (item.targetType === 'post_comment') {
+      setActiveTab('social');
+      markPostCommentsRead(item.targetId);
+      setIncomingPanelOpen(false);
+    } else if (item.targetType === 'beef') {
+      setActiveTab('beef');
+      onUpdatePhone((prev) => ({
+        ...prev,
+        phoneNotifications: (prev.phoneNotifications || []).map((n) =>
+          !n.read && n.kind === 'beef' ? { ...n, read: true } : n,
+        ),
+      }));
+      setIncomingPanelOpen(false);
     }
   };
 
@@ -5640,6 +5822,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
     handleRefreshPostInteractions,
     handleBridgePostToStory,
     handleSubmitComment,
+    markPostCommentsRead,
   });
   listActionsRef.current = {
     markContactRead,
@@ -5659,6 +5842,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
     handleRefreshPostInteractions,
     handleBridgePostToStory,
     handleSubmitComment,
+    markPostCommentsRead,
   };
 
   const stableToggleDmSection = useCallback((group: 'known' | 'stranger') => {
@@ -6189,6 +6373,10 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       Math.min(260, (post.comments?.length || 0) * 44),
     [],
   );
+  const stableMarkPostCommentsRead = useCallback((postId: string) => {
+    listActionsRef.current.markPostCommentsRead(postId);
+  }, []);
+
   const renderSocialPost = useCallback(
     (post: ShowbizPhonePost) => (
       <ShowbizSocialPostRow
@@ -6219,6 +6407,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         onShareToDm={stableSharePostToDm}
         onSubmitComment={stableSubmitPostComment}
         onOpenArtistProfile={stableOpenArtistProfile}
+        onMarkPostCommentsRead={stableMarkPostCommentsRead}
       />
     ),
     [
@@ -6246,6 +6435,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       stableSharePostToDm,
       stableSubmitPostComment,
       stableOpenArtistProfile,
+      stableMarkPostCommentsRead,
     ],
   );
 
@@ -7142,7 +7332,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
             {unreadSummary.items.length > 0 ? (
               <div className="space-y-1.5 border-t border-white/[0.07] pt-2">
                 <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
-                  Tin nhắn đến chưa đọc ({unreadSummary.total})
+                  Thông báo &amp; tin chưa đọc ({unreadSummary.total})
                 </div>
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                   {unreadSummary.items.map((item) => (
@@ -7157,12 +7347,21 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                           <span className="truncate text-[11.5px] font-semibold text-slate-100">
                             {item.targetName}
                           </span>
-                          <span className="shrink-0 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-indigo-200 ring-1 ring-inset ring-indigo-400/30 whitespace-nowrap">
+                          <span
+                            className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-semibold ring-1 ring-inset whitespace-nowrap ${
+                              item.targetType === 'post_comment'
+                                ? 'bg-rose-500/20 text-rose-200 ring-rose-400/35'
+                                : item.targetType === 'beef'
+                                  ? 'bg-orange-500/20 text-orange-200 ring-orange-400/35'
+                                  : 'bg-indigo-500/20 text-indigo-200 ring-indigo-400/30'
+                            }`}
+                          >
                             {item.sourceLabel}
                           </span>
                         </div>
                         <p className="mt-0.5 truncate text-[11px] text-slate-300">
-                          {item.targetType === 'group'
+                          {item.targetType === 'group' ||
+                          item.targetType === 'post_comment'
                             ? `${item.senderName}: ${item.preview}`
                             : item.preview}
                         </p>
@@ -7357,6 +7556,10 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
           (ev) => !ev.processedToThreads && ev.count >= 2,
         ).length;
         const threadsPostsCount = (phone.threadsPosts || []).length;
+        const activeBeefsCount = (phone.beefs || []).filter(
+          (b) => b.status !== 'ended' && b.status !== 'truce',
+        ).length;
+        const beefMultiplier = computeActiveBeefFameMultiplier(phone).multiplier;
 
         const homeApps: Array<{
           id: Exclude<PhoneTab, 'home'>;
@@ -7370,12 +7573,20 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
           {
             id: 'social',
             label: 'MXH',
-            sublabel: `${visiblePosts.length} bài`,
+            sublabel:
+              unreadSummary.commentUnread > 0
+                ? `${unreadSummary.commentUnread} bình luận mới`
+                : `${visiblePosts.length} bài`,
             icon: Sparkles,
             gradient:
               'linear-gradient(145deg, #f43f5e 0%, #ec4899 52%, #f97316 100%)',
-            badge: visiblePosts.length > 0 ? visiblePosts.length : undefined,
-            badgeTone: 'sky',
+            badge:
+              unreadSummary.commentUnread > 0
+                ? unreadSummary.commentUnread
+                : visiblePosts.length > 0
+                  ? visiblePosts.length
+                  : undefined,
+            badgeTone: unreadSummary.commentUnread > 0 ? 'rose' : 'sky',
           },
           {
             id: 'threads',
@@ -7396,6 +7607,24 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                   ? threadsPostsCount
                   : undefined,
             badgeTone: pendingRapidBurstCount > 0 ? 'amber' : 'rose',
+          },
+          {
+            id: 'beef',
+            label: 'Beef & Fame',
+            sublabel:
+              activeBeefsCount > 0
+                ? `Fame ×${beefMultiplier.toFixed(2)} · ${activeBeefsCount} kèo`
+                : 'Cà khịa · Diss Track',
+            icon: Flame,
+            gradient:
+              'linear-gradient(145deg, #f97316 0%, #ef4444 54%, #be123c 100%)',
+            badge:
+              unreadSummary.beefUnread > 0
+                ? unreadSummary.beefUnread
+                : activeBeefsCount > 0
+                  ? activeBeefsCount
+                  : undefined,
+            badgeTone: unreadSummary.beefUnread > 0 ? 'rose' : 'amber',
           },
           {
             id: 'npc_finder',
@@ -7715,7 +7944,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                     id: 'social',
                     label: 'MXH',
                     icon: Sparkles,
-                    unread: 0,
+                    unread: unreadSummary.commentUnread,
                   },
                   {
                     id: 'threads',
@@ -7724,6 +7953,17 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                     unread: (phone.rapidLikeEvents || []).filter(
                       (ev) => !ev.processedToThreads && ev.count >= 2,
                     ).length,
+                  },
+                  {
+                    id: 'beef',
+                    label: 'Beef',
+                    icon: Flame,
+                    unread:
+                      unreadSummary.beefUnread > 0
+                        ? unreadSummary.beefUnread
+                        : (phone.beefs || []).filter(
+                            (b) => b.status !== 'ended' && b.status !== 'truce',
+                          ).length,
                   },
                   {
                     id: 'npc_finder',
@@ -8822,6 +9062,22 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
 
                 <button
                   type="button"
+                  onClick={() => setActiveTab('beef')}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-orange-500/18 px-3 text-xs font-semibold text-orange-100 ring-1 ring-inset ring-orange-400/35 transition-colors hover:bg-orange-500/28 whitespace-nowrap"
+                >
+                  <Flame className="h-3.5 w-3.5 shrink-0 text-orange-300" />
+                  <span>Beef</span>
+                  {(phone.beefs || []).filter(
+                    (b) => b.status !== 'ended' && b.status !== 'truce',
+                  ).length > 0 && (
+                    <span className="rounded-md bg-orange-400/25 px-1.5 py-0.5 text-[10px] font-bold leading-none text-orange-50 tabular-nums">
+                      ×{computeActiveBeefFameMultiplier(phone).multiplier.toFixed(2)}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setActiveTab('npc_finder')}
                   className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-cyan-500/16 px-3 text-xs font-semibold text-cyan-100 ring-1 ring-inset ring-cyan-400/32 transition-colors hover:bg-cyan-500/26 whitespace-nowrap"
                 >
@@ -9412,6 +9668,18 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         />
       )}
 
+      {/* TAB 3B+: BEEF & FAME ACCELERATOR */}
+      {activeTab === 'beef' && (
+        <ShowbizBeefApp
+          state={state}
+          phone={phone}
+          onUpdatePhone={onUpdatePhone}
+          onBridgeToStory={onBridgeToStory}
+          onOpenThreads={() => setActiveTab('threads')}
+          onShowBanner={onShowBanner}
+        />
+      )}
+
       {/* TAB 3C: LARGE-SCALE NPC DIRECTORY FINDER */}
       {activeTab === 'npc_finder' && (
         <ShowbizNpcFinderView
@@ -9558,6 +9826,11 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                 { mode: 'initial', includeImage: Boolean(post.imageData) },
               );
               if (res.ok && (res.comments?.length || res.likeDelta || res.shareDelta)) {
+                const addedNpcComments = (res.comments || []).filter(
+                  (cm) => !cm.isMc,
+                );
+                const latestCm = addedNpcComments[addedNpcComments.length - 1];
+                const stamp = getStoryClockStamp(storyClock);
                 onUpdatePhone((prev) => ({
                   ...prev,
                   posts: prev.posts.map((p) =>
@@ -9567,9 +9840,31 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                           likes: p.likes + (res.likeDelta || 0),
                           shares: (p.shares || 0) + (res.shareDelta || 0),
                           comments: [...p.comments, ...(res.comments || [])].slice(-40),
+                          unreadCommentCount: p.isMc
+                            ? (p.unreadCommentCount || 0) +
+                                addedNpcComments.length || undefined
+                            : p.unreadCommentCount,
                         }
                       : p,
                   ),
+                  phoneNotifications:
+                    post.isMc && latestCm && addedNpcComments.length > 0
+                      ? [
+                          {
+                            id: `notif_cm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                            kind: 'post_comment' as const,
+                            senderName: latestCm.authorName,
+                            senderHandle: latestCm.authorHandle,
+                            preview: latestCm.text.slice(0, 120),
+                            targetId: post.id,
+                            targetTitle: post.content.slice(0, 48),
+                            read: false,
+                            createdAt: Date.now(),
+                            storyDateLabel: stamp.dateLabel,
+                          },
+                          ...(prev.phoneNotifications || []),
+                        ].slice(0, 40)
+                      : prev.phoneNotifications,
                 }));
               }
             } catch {

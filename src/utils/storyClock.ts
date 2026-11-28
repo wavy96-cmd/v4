@@ -999,22 +999,57 @@ function estimateContinuousSceneMinutes(
 
   const activities: string[] = [];
   const lower = combined.toLowerCase();
+  const isNpcCutscene =
+    /(?:cắt\s*cảnh|chuyển\s*cảnh|chuyển\s*góc\s*nhìn|đổi\s*góc\s*nhìn|góc\s*nhìn\s*của|trong\s*lúc\s*đó|cùng\s*lúc\s*đó|ở\s*một\s*(?:nơi|diễn\s*biến)\s*khác|phía\s*bên\s*kia|\bpov\b|scene\s*cut|cut\s*to|meanwhile)/i.test(
+      lower,
+    );
 
-  // Check natural scene activities
+  // Check natural scene & NPC cutscene activities
   if (
     /(?:gọi điện|cuộc gọi|bắt máy|nghe máy|facetime|call|điện thoại reo|nói chuyện điện thoại)/i.test(
       lower,
     )
   ) {
-    minutes += Math.min(10, 4 + Math.round(dialogueCount * 0.4));
+    minutes += Math.min(12, 5 + Math.round(dialogueCount * 0.4));
     activities.push('gọi điện');
   }
   if (
+    /(?:nghe\s*(?:nhạc|trọn|bài|album|ep|bản\s*thu|demo)|bật\s*(?:nhạc|bài|loa|spotify|youtube)|đeo\s*tai\s*nghe|tai\s*nghe|xem\s*mv|phát\s*bài|playlist|reaction|nghe\s*thử)/i.test(
+      lower,
+    )
+  ) {
+    minutes += 10;
+    activities.push('nghe nhạc');
+  }
+  if (
+    /(?:phòng\s*thu|thu\s*âm|mix\s*nhạc|master\s*nhạc|làm\s*beat|tập\s*nhảy|luyện\s*thanh|tập\s*luyện|soundcheck|chạy\s*sân\s*khấu|studio)/i.test(
+      lower,
+    )
+  ) {
+    minutes += 32;
+    activities.push('phòng thu / tập luyện');
+  }
+  if (
+    /(?:hậu\s*trường|chụp\s*hình|chụp\s*ảnh|phỏng\s*vấn|thảm\s*đỏ|show\s*diễn|sự\s*kiện|lịch\s*trình|backstage|photoshoot|concert|livestream)/i.test(
+      lower,
+    )
+  ) {
+    minutes += 24;
+    activities.push('hậu trường / lịch trình');
+  }
+  if (
+    /(?:chuyến\s*bay|lên\s*máy\s*bay|hạ\s*cánh|sân\s*bay|nhận\s*phòng|khách\s*sạn|di\s*chuyển\s*giữa)/i.test(
+      lower,
+    )
+  ) {
+    minutes += 42;
+    activities.push('bay / di chuyển xa');
+  } else if (
     /(?:lái xe|lên xe|ngồi xe|taxi|uber|di chuyển tới|đến nhà|về nhà|tới quán|tới câu lạc bộ|đến biệt thự|ra sân bay|rời khỏi)/i.test(
       lower,
     )
   ) {
-    minutes += 14;
+    minutes += 15;
     activities.push('di chuyển');
   }
   if (
@@ -1022,7 +1057,7 @@ function estimateContinuousSceneMinutes(
       lower,
     )
   ) {
-    minutes += 12;
+    minutes += 14;
     activities.push('ăn uống / tiệc');
   }
   if (
@@ -1038,18 +1073,26 @@ function estimateContinuousSceneMinutes(
       lower,
     )
   ) {
-    minutes += 8;
+    minutes += 9;
   }
 
-  // Keep continuous unskipped scene turns realistic (3 to 45 minutes)
-  const clamped = Math.max(3, Math.min(45, Math.round(minutes)));
+  // Ensure NPC cutscene turns always progress meaningfully (never stuck at a tiny 3m increment)
+  if (isNpcCutscene) {
+    minutes = Math.max(minutes + 6, 12);
+  }
 
-  let reason = 'Diễn biến liên tục';
+  // Keep continuous unskipped scene & cutscene turns realistic (3 to 90 minutes)
+  const clamped = Math.max(3, Math.min(90, Math.round(minutes)));
+
+  let reason = isNpcCutscene ? 'Cắt cảnh NPC' : 'Diễn biến liên tục';
   if (activities.length > 0) {
-    reason =
-      dialogueCount >= 3
+    reason = isNpcCutscene
+      ? `Cắt cảnh NPC (${activities.slice(0, 2).join(', ')})`
+      : dialogueCount >= 3
         ? `Đối thoại & ${activities.slice(0, 2).join(', ')}`
         : `Hành động (${activities.slice(0, 2).join(', ')})`;
+  } else if (isNpcCutscene) {
+    reason = 'Cắt cảnh góc nhìn NPC';
   } else if (dialogueCount >= 6) {
     reason = 'Trò chuyện kéo dài';
   } else if (dialogueCount >= 2) {

@@ -45,6 +45,11 @@ import {
   resolveShowbizPhoneRuntimeSummary,
 } from './showbizPhone';
 import {
+  formatGenreContextCue,
+  pickGenreAudienceReaction,
+  resolveMusicGenreProfile,
+} from './showbizMusicGenres';
+import {
   analyzeReleaseLyrics,
   buildRegionYoutubeTop100Seeds,
   evaluateSubMilestoneStatus,
@@ -2208,10 +2213,10 @@ function buildFallbackMusicComments(
             ? `Nghe liền mạch cả EP ${epTracks.length} bài "${release.title}" mà mê nhất Track #${String(tq1.trackNumber).padStart(2, '0')} "${tq1.title}"!! Đoạn ${tq1.presetLabel} câu "${tq1.quote}" nổi da gà thật sự, đúng chất ${release.artistName}.`
             : `Nghe xuyên suốt EP ${epTracks.length} bài "${release.title}" xong phải replay ngay Track #${String(tq1.trackNumber).padStart(2, '0')} "${tq1.title}"!! Màu ${release.genre} của ${release.artistName} cực kỳ liền mạch.`
           : quote1
-            ? `Nghe tới đoạn ${lyricAnalysis.focusPresetLabel} câu "${quote1}" mà nổi da gà luôn!! ${release.artistName} viết lời ${moodStr}, nghe cực cuốn với màu ${release.genre}.`
+            ? `Nghe tới đoạn ${lyricAnalysis.focusPresetLabel} câu "${quote1}" mà nổi da gà luôn!! ${release.artistName} viết lời ${moodStr} — ${pickGenreAudienceReaction(release.genre, now)}`
             : isLowFame
-              ? `Tình cờ thuật toán đề xuất "${release.title}" của ${release.artistName}, nghe thử vài giây đầu mà bất ngờ vì màu ${release.genre} khá cuốn. Bấm sub ủng hộ kênh mới!`
-              : `Cắm tai nghe ngay giây đầu tiên!! "${release.title}" của ${release.artistName} đúng kiểu ${release.genre} gây nghiện, đoạn điệp khúc nghe quá đã tai!`,
+              ? `Tình cờ thuật toán đề xuất "${release.title}" của ${release.artistName}, ${pickGenreAudienceReaction(release.genre, now)} Bấm sub ủng hộ kênh mới!`
+              : `Cắm tai nghe ngay giây đầu tiên!! "${release.title}" (${release.genre}) của ${release.artistName}: ${pickGenreAudienceReaction(release.genre, now)}`,
       likes: Math.max(4, Math.round((isInitialUpload ? 840 : 1620) * commentLikeScale)),
       createdAt: now - 4000,
       storyTimeLabel: clockLabel,
@@ -2228,10 +2233,10 @@ function buildFallbackMusicComments(
             ? `Không phải fan sẵn nhưng bấm nghe thử EP "${release.title}" thì bị kẹt ở Track #${String(tq2.trackNumber).padStart(2, '0')} "${tq2.title}" — đoạn ${tq2.presetLabel} câu "${tq2.quote}" rất giàu hình ảnh.`
             : `Ấn tượng cách sắp xếp tracklist của EP "${release.title}", chuyển từ "${tq1?.title || 'bài mở đầu'}" sang Track #${String(tq2.trackNumber).padStart(2, '0')} "${tq2.title}" mượt bất ngờ.`
           : quote2
-            ? `Không phải fan sẵn nhưng đoạn 4 bar (${lyricAnalysis.focusPresetLabel}) có câu "${quote2}" thực sự có hình ảnh. Phối khí ${release.genre} của ${release.artistName} nghe rất sạch.`
+            ? `Không phải fan sẵn nhưng đoạn 4 bar (${lyricAnalysis.focusPresetLabel}) có câu "${quote2}" thực sự có hình ảnh. ${pickGenreAudienceReaction(release.genre, now + 1)}`
             : isLowFame
-              ? `Chưa nghe tên ${release.artistName} bao giờ nhưng bài "${release.title}" phối khí khá sạch và dễ nghe. Mong kênh ra thêm bài đều tay.`
-              : `Thấy mọi người share "${release.title}" trên bảng tin ${regionMeta.shortLabel} nên bấm nghe thử. Công nhận màu nhạc của ${release.artistName} có gu.`,
+              ? `Chưa nghe tên ${release.artistName} bao giờ nhưng bài "${release.title}" (${resolveMusicGenreProfile(release.genre).shortLabel}) phối khí khá sạch và dễ nghe. Mong kênh ra thêm bài đều tay.`
+              : `Thấy mọi người share "${release.title}" trên bảng tin ${regionMeta.shortLabel} nên bấm nghe thử. ${pickGenreAudienceReaction(release.genre, now + 2)}`,
       likes: Math.max(2, Math.round((isInitialUpload ? 520 : 1120) * commentLikeScale)),
       createdAt: now - 3000,
       storyTimeLabel: clockLabel,
@@ -3583,9 +3588,12 @@ export function buildMusicReleaseStoryBridgePrompt(
     .filter(Boolean)
     .join(' · ');
 
+  const genreCue = formatGenreContextCue(release.genre);
+
   if (focus === 'comments') {
     return [
       `${mcName} mở ứng dụng Âm nhạc / MXH trên điện thoại xem làn sóng phản ứng đa sắc thái của khán giả, fan và đồng nghiệp dưới sản phẩm "${release.title}"${featLabel} (${release.releaseType.toUpperCase()}${epTracks.length > 0 ? ` · ${epTracks.length} bài` : ''} · ${release.genre}${chartStats ? `, hiện đạt ${chartStats}` : ''}).`,
+      `Đặc trưng thể loại & âm sắc: ${genreCue}`,
       coverDesc ? `Ảnh bìa chính thức của bài (giữ đúng hình ảnh thật, KHÔNG tự bịa ảnh bìa khác): ${coverDesc}` : '',
       epTracklistSummary,
       !epTracklistSummary && fullLyrics
@@ -3593,7 +3601,7 @@ export function buildMusicReleaseStoryBridgePrompt(
         : '',
       release.fanBuzzSummary ? `Tình hình dư luận: ${release.fanBuzzSummary}` : '',
       topComments ? `Một số bình luận nổi bật của fan & cộng đồng mạng:\n${topComments}` : '',
-      `Hãy tiếp diễn mạch truyện chính theo bối cảnh hiện tại của ${mcName}, khắc họa phản ứng tự nhiên, đa chiều của ${mcName}, khán giả và các NPC liên quan (chỉ những người thực sự có mặt hoặc có lý do nghe qua nền tảng số — không tự bịa cuộc gặp chưa có).`,
+      `Hãy tiếp diễn mạch truyện chính theo bối cảnh hiện tại của ${mcName}, khắc họa phản ứng tự nhiên, đa chiều của ${mcName}, khán giả và các NPC liên quan đúng sắc thái thể loại ${release.genre} (chỉ những người thực sự có mặt hoặc có lý do nghe qua nền tảng số — không tự bịa cuộc gặp chưa có).`,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -3601,6 +3609,7 @@ export function buildMusicReleaseStoryBridgePrompt(
 
   return [
     `${mcName} (nghệ danh ${release.artistName}${featLabel} · ${release.artistHandle}) vừa chính thức phát hành sản phẩm âm nhạc "${release.title}"${featLabel} (${release.releaseType.toUpperCase()}${epTracks.length > 0 ? ` · ${epTracks.length} track` : ''} · thể loại ${release.genre}${release.distributorName ? ` · phát hành qua ${release.distributorName}` : ''}).`,
+    `Màu âm nhạc & cảm giác nghe (${release.genre}): ${genreCue}`,
     release.description ? `Nội dung / concept chung: ${release.description.slice(0, 320)}` : '',
     coverDesc
       ? `Ảnh bìa chính thức (bắt buộc mô tả đúng chi tiết ảnh bìa thật này nếu có nhắc tới, TUYỆT ĐỐI không bịa ảnh bìa khác): ${coverDesc}`
@@ -3613,7 +3622,7 @@ export function buildMusicReleaseStoryBridgePrompt(
       ? `TOÀN BỘ LỜI BÀI HÁT (FULL LYRICS — ĐẦY ĐỦ CÁC VERSE/CHORUS/BRIDGE):\n${fullLyrics}`
       : '',
     topComments ? `Phản ứng ban đầu từ fan & cộng đồng mạng:\n${topComments}` : '',
-    `Hãy đưa sự kiện phát hành này vào mạch truyện chính: để NPC, khán giả MXH và fan nghe TRỌN BÀI một cách tự nhiên rồi phản ứng đa sắc thái theo cá tính từng người (trích dẫn câu lyric đắt giá, nhận xét vibe/giai điệu/phối khí/sản xuất). KHÔNG yêu cầu người chơi dán lại lyric hay ảnh bìa, KHÔNG ép định dạng "4 bar nghe thử", và KHÔNG tự bịa việc nhân vật chưa quen đang ở cạnh ${mcName}.`,
+    `Hãy đưa sự kiện phát hành này vào mạch truyện chính: để NPC, khán giả MXH và fan nghe TRỌN BÀI một cách tự nhiên rồi phản ứng đa sắc thái theo cá tính từng người (miêu tả đúng chất âm thanh ${release.genre}, trích dẫn câu lyric đắt giá, nhận xét vibe/giai điệu/phối khí/sản xuất). KHÔNG yêu cầu người chơi dán lại lyric hay ảnh bìa, KHÔNG ép định dạng "4 bar nghe thử", và KHÔNG tự bịa việc nhân vật chưa quen đang ở cạnh ${mcName}.`,
   ]
     .filter(Boolean)
     .join('\n\n');

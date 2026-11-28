@@ -5978,8 +5978,7 @@ export default function App() {
       if (result.ok && finalText && curClock.enabled) {
         if (curClock.autoAdvance) {
           const clockBase =
-            curClock.lastAdvanceReason === 'Chỉnh tay' &&
-            curClock.lastTurnIndex !== resolvedTurnIndex
+            clockToEpochMinutes(curClock) >= clockToEpochMinutes(preTurnClock)
               ? curClock
               : preTurnClock;
           const stepped = advanceStoryClockFromTurn(clockBase, {
@@ -6395,6 +6394,27 @@ export default function App() {
               )
             : prev.slots,
         }));
+        if (
+          storyToPhoneSync.newNotifications &&
+          storyToPhoneSync.newNotifications.length > 0
+        ) {
+          const firstNotif = storyToPhoneSync.newNotifications[0];
+          const extra = storyToPhoneSync.newNotifications.length - 1;
+          const label =
+            firstNotif.kind === 'dm'
+              ? `Điện thoại báo tin nhắn mới từ ${firstNotif.senderName}`
+              : firstNotif.kind === 'post_comment'
+                ? `${firstNotif.senderName} vừa bình luận vào bài MXH của bạn`
+                : firstNotif.kind === 'beef'
+                  ? `Biến Beef mới từ ${firstNotif.senderName}`
+                  : `Thông báo mới từ ${firstNotif.senderName}`;
+          showBanner(
+            extra > 0
+              ? `${label} (+${extra} thông báo mới trên Điện thoại).`
+              : `${label}: “${firstNotif.preview.slice(0, 72)}”`,
+            'info',
+          );
+        }
       }
       // Immediately persist Auto-Save to IndexedDB + localStorage as soon as a turn completes
       flushPersistNow(postTurnStateSnapshot, 'turn_complete');
@@ -8432,6 +8452,8 @@ export default function App() {
         curPhone.celebrityRelationships !== rawNextPhone.celebrityRelationships ||
         curPhone.lastCelebrityRelationshipDayKey !== rawNextPhone.lastCelebrityRelationshipDayKey ||
         curPhone.instagramTop100 !== rawNextPhone.instagramTop100 ||
+        curPhone.beefs !== rawNextPhone.beefs ||
+        curPhone.phoneNotifications !== rawNextPhone.phoneNotifications ||
         curPhone.contacts.length !== rawNextPhone.contacts.length;
 
       if (isCriticalShowbizMutation) {

@@ -24,6 +24,10 @@ import type {
   ShowbizBankAccountMode,
   ShowbizBankTransaction,
   ShowbizBankTransactionType,
+  ShowbizBeefItem,
+  ShowbizBeefRound,
+  ShowbizBeefRoundKind,
+  ShowbizBeefStatus,
   ShowbizBusinessCategory,
   ShowbizBusinessVenture,
   ShowbizContractDeliverable,
@@ -62,6 +66,8 @@ import type {
   ShowbizPhoneContact,
   ShowbizPhoneGroup,
   ShowbizPhoneMessage,
+  ShowbizPhoneNotificationItem,
+  ShowbizPhoneNotificationKind,
   ShowbizPhonePost,
   ShowbizRapidLikeEvent,
   ShowbizThreadsPost,
@@ -5385,6 +5391,11 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
       ...(typeof post.isDrama === 'boolean'
         ? { isDrama: post.isDrama }
         : {}),
+      ...(typeof post.unreadCommentCount === 'number' &&
+      Number.isFinite(post.unreadCommentCount) &&
+      post.unreadCommentCount > 0
+        ? { unreadCommentCount: Math.min(99, Math.round(post.unreadCommentCount)) }
+        : {}),
       ...(typeof post.storyClockMinutes === 'number' &&
       Number.isFinite(post.storyClockMinutes)
         ? { storyClockMinutes: Math.trunc(post.storyClockMinutes) }
@@ -8746,6 +8757,7 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             'gossip',
             'mc_post',
             'story_buzz',
+            'beef',
           ]);
           const posts: ShowbizThreadsPost[] = rec.threadsPosts
             .map((item, idx): ShowbizThreadsPost | null => {
@@ -8856,6 +8868,247 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
           return posts.length > 0 ? { threadsPosts: posts } : {};
         })()
       : {}),
+    ...(Array.isArray(rec.beefs)
+      ? (() => {
+          const validStatus = new Set<string>([
+            'brewing',
+            'escalating',
+            'viral_peak',
+            'truce',
+            'ended',
+          ]);
+          const validRoundKinds = new Set<string>([
+            'subtweet',
+            'call_out',
+            'diss_track',
+            'rival_reply',
+            'media_storm',
+            'truce',
+          ]);
+          const validSentiments = new Set<string>([
+            'mc_favored',
+            'split',
+            'backlash_risk',
+          ]);
+          const beefs: ShowbizBeefItem[] = rec.beefs
+            .map((item, idx): ShowbizBeefItem | null => {
+              if (!item || typeof item !== 'object') return null;
+              const o = item as Record<string, unknown>;
+              const targetName =
+                typeof o.targetName === 'string' ? o.targetName.trim().slice(0, 80) : '';
+              if (!targetName) return null;
+              const rawRounds = Array.isArray(o.rounds) ? o.rounds : [];
+              const rounds: ShowbizBeefRound[] = rawRounds
+                .map((r, rIdx): ShowbizBeefRound | null => {
+                  if (!r || typeof r !== 'object') return null;
+                  const ro = r as Record<string, unknown>;
+                  const content =
+                    typeof ro.content === 'string' ? ro.content.trim().slice(0, 420) : '';
+                  if (!content) return null;
+                  const kind =
+                    typeof ro.kind === 'string' && validRoundKinds.has(ro.kind)
+                      ? (ro.kind as ShowbizBeefRoundKind)
+                      : 'subtweet';
+                  const actor =
+                    ro.actor === 'rival' || ro.actor === 'media' ? ro.actor : 'mc';
+                  return {
+                    id:
+                      typeof ro.id === 'string' && ro.id.trim()
+                        ? ro.id.trim().slice(0, 72)
+                        : `beef_r_${idx}_${rIdx}_${now}`,
+                    actor,
+                    actorName:
+                      typeof ro.actorName === 'string' && ro.actorName.trim()
+                        ? ro.actorName.trim().slice(0, 64)
+                        : targetName,
+                    kind,
+                    ...(typeof ro.title === 'string' && ro.title.trim()
+                      ? { title: ro.title.trim().slice(0, 96) }
+                      : {}),
+                    ...(typeof ro.genre === 'string' && ro.genre.trim()
+                      ? { genre: ro.genre.trim().slice(0, 48) }
+                      : {}),
+                    content,
+                    reactionSummary:
+                      typeof ro.reactionSummary === 'string'
+                        ? ro.reactionSummary.trim().slice(0, 220)
+                        : '',
+                    fameGain:
+                      typeof ro.fameGain === 'number' && Number.isFinite(ro.fameGain)
+                        ? Math.max(0, Math.round(ro.fameGain))
+                        : 0,
+                    streamBoost:
+                      typeof ro.streamBoost === 'number' && Number.isFinite(ro.streamBoost)
+                        ? Math.max(0, Math.round(ro.streamBoost))
+                        : 0,
+                    heatDelta:
+                      typeof ro.heatDelta === 'number' && Number.isFinite(ro.heatDelta)
+                        ? Math.round(ro.heatDelta)
+                        : 0,
+                    createdAt:
+                      typeof ro.createdAt === 'number' && Number.isFinite(ro.createdAt)
+                        ? ro.createdAt
+                        : now,
+                    ...(typeof ro.storyDateLabel === 'string' && ro.storyDateLabel.trim()
+                      ? { storyDateLabel: ro.storyDateLabel.trim().slice(0, 48) }
+                      : {}),
+                  };
+                })
+                .filter((x): x is ShowbizBeefRound => Boolean(x))
+                .slice(0, 16);
+              const status =
+                typeof o.status === 'string' && validStatus.has(o.status)
+                  ? (o.status as ShowbizBeefStatus)
+                  : 'brewing';
+              const publicSentiment =
+                typeof o.publicSentiment === 'string' &&
+                validSentiments.has(o.publicSentiment)
+                  ? (o.publicSentiment as ShowbizBeefItem['publicSentiment'])
+                  : 'split';
+              return {
+                id:
+                  typeof o.id === 'string' && o.id.trim()
+                    ? o.id.trim().slice(0, 80)
+                    : `beef_${idx}_${now}`,
+                targetName,
+                targetHandle:
+                  typeof o.targetHandle === 'string' && o.targetHandle.trim()
+                    ? o.targetHandle.trim().slice(0, 64)
+                    : '@rival',
+                targetRole:
+                  typeof o.targetRole === 'string' && o.targetRole.trim()
+                    ? o.targetRole.trim().slice(0, 80)
+                    : 'Nghệ sĩ',
+                ...(typeof o.targetFollowers === 'number' &&
+                Number.isFinite(o.targetFollowers)
+                  ? { targetFollowers: Math.max(0, Math.round(o.targetFollowers)) }
+                  : {}),
+                reason:
+                  typeof o.reason === 'string' && o.reason.trim()
+                    ? o.reason.trim().slice(0, 220)
+                    : 'Va chạm Showbiz',
+                status,
+                heatLevel:
+                  typeof o.heatLevel === 'number' && Number.isFinite(o.heatLevel)
+                    ? Math.max(0, Math.min(100, Math.round(o.heatLevel)))
+                    : 40,
+                fameVelocityMultiplier:
+                  typeof o.fameVelocityMultiplier === 'number' &&
+                  Number.isFinite(o.fameVelocityMultiplier)
+                    ? Math.max(1, Math.min(4, Number(o.fameVelocityMultiplier.toFixed(2))))
+                    : 1.35,
+                imagePressure:
+                  typeof o.imagePressure === 'number' &&
+                  Number.isFinite(o.imagePressure)
+                    ? Math.max(0, Math.min(100, Math.round(o.imagePressure)))
+                    : 25,
+                publicSentiment,
+                totalFameGained:
+                  typeof o.totalFameGained === 'number' &&
+                  Number.isFinite(o.totalFameGained)
+                    ? Math.max(0, Math.round(o.totalFameGained))
+                    : 0,
+                totalStreamBoost:
+                  typeof o.totalStreamBoost === 'number' &&
+                  Number.isFinite(o.totalStreamBoost)
+                    ? Math.max(0, Math.round(o.totalStreamBoost))
+                    : 0,
+                ...(typeof o.dissTrackTitle === 'string' && o.dissTrackTitle.trim()
+                  ? { dissTrackTitle: o.dissTrackTitle.trim().slice(0, 96) }
+                  : {}),
+                ...(typeof o.dissGenre === 'string' && o.dissGenre.trim()
+                  ? { dissGenre: o.dissGenre.trim().slice(0, 48) }
+                  : {}),
+                rounds,
+                startedAt:
+                  typeof o.startedAt === 'number' && Number.isFinite(o.startedAt)
+                    ? o.startedAt
+                    : now,
+                lastUpdatedAt:
+                  typeof o.lastUpdatedAt === 'number' &&
+                  Number.isFinite(o.lastUpdatedAt)
+                    ? o.lastUpdatedAt
+                    : now,
+                ...(typeof o.storyDateLabel === 'string' && o.storyDateLabel.trim()
+                  ? { storyDateLabel: o.storyDateLabel.trim().slice(0, 48) }
+                  : {}),
+                ...(typeof o.storyDayKey === 'string' && o.storyDayKey.trim()
+                  ? { storyDayKey: o.storyDayKey.trim().slice(0, 32) }
+                  : {}),
+                ...(typeof o.lastTickClockMinutes === 'number' &&
+                Number.isFinite(o.lastTickClockMinutes)
+                  ? { lastTickClockMinutes: Math.trunc(o.lastTickClockMinutes) }
+                  : {}),
+              };
+            })
+            .filter((x): x is ShowbizBeefItem => Boolean(x))
+            .slice(0, 20);
+          return beefs.length > 0 ? { beefs } : {};
+        })()
+      : {}),
+    ...(Array.isArray(rec.phoneNotifications)
+      ? (() => {
+          const validKinds = new Set<string>([
+            'dm',
+            'group',
+            'post_comment',
+            'beef',
+            'threads',
+          ]);
+          const notifs: ShowbizPhoneNotificationItem[] = rec.phoneNotifications
+            .map((item, idx): ShowbizPhoneNotificationItem | null => {
+              if (!item || typeof item !== 'object') return null;
+              const o = item as Record<string, unknown>;
+              const preview =
+                typeof o.preview === 'string' ? o.preview.trim().slice(0, 200) : '';
+              if (!preview) return null;
+              const kind =
+                typeof o.kind === 'string' && validKinds.has(o.kind)
+                  ? (o.kind as ShowbizPhoneNotificationKind)
+                  : 'dm';
+              return {
+                id:
+                  typeof o.id === 'string' && o.id.trim()
+                    ? o.id.trim().slice(0, 80)
+                    : `notif_${idx}_${now}`,
+                kind,
+                senderName:
+                  typeof o.senderName === 'string' && o.senderName.trim()
+                    ? o.senderName.trim().slice(0, 72)
+                    : 'Showbiz',
+                ...(typeof o.senderHandle === 'string' && o.senderHandle.trim()
+                  ? { senderHandle: o.senderHandle.trim().slice(0, 64) }
+                  : {}),
+                preview,
+                targetId:
+                  typeof o.targetId === 'string' && o.targetId.trim()
+                    ? o.targetId.trim().slice(0, 80)
+                    : 'main',
+                ...(typeof o.targetTitle === 'string' && o.targetTitle.trim()
+                  ? { targetTitle: o.targetTitle.trim().slice(0, 80) }
+                  : {}),
+                ...(typeof o.read === 'boolean' ? { read: o.read } : {}),
+                createdAt:
+                  typeof o.createdAt === 'number' && Number.isFinite(o.createdAt)
+                    ? o.createdAt
+                    : now,
+                ...(typeof o.storyDateLabel === 'string' && o.storyDateLabel.trim()
+                  ? { storyDateLabel: o.storyDateLabel.trim().slice(0, 48) }
+                  : {}),
+              };
+            })
+            .filter((x): x is ShowbizPhoneNotificationItem => Boolean(x))
+            .slice(0, 45);
+          return notifs.length > 0 ? { phoneNotifications: notifs } : {};
+        })()
+      : {}),
+    ...(Array.isArray(rec.processedPhoneActivityTurnIds)
+      ? {
+          processedPhoneActivityTurnIds: rec.processedPhoneActivityTurnIds
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .slice(-60),
+        }
+      : {}),
   };
 }
 
@@ -8874,6 +9127,7 @@ export function hasSubstantialShowbizPhoneData(
   if ((phone.economy?.equipmentCatalog?.length || 0) > 0) return true;
   if ((phone.posts?.length || 0) > 0) return true;
   if ((phone.newsArticles?.length || 0) > 0) return true;
+  if ((phone.beefs?.length || 0) > 0) return true;
   if (Object.values(phone.dmThreads || {}).some((list) => list.length > 0)) return true;
   if ((phone.contacts?.length || 0) > 0) return true;
   return false;
@@ -8930,12 +9184,24 @@ export function mergeShowbizPhoneSafely(
     (base.economy?.studioWavFiles?.length || 0) >= (other.economy?.studioWavFiles?.length || 0)
       ? base.economy?.studioWavFiles
       : other.economy?.studioWavFiles;
+  const mergedBeefs =
+    (base.beefs?.length || 0) >= (other.beefs?.length || 0)
+      ? base.beefs
+      : other.beefs;
+  const mergedPhoneNotifications =
+    (base.phoneNotifications?.length || 0) >= (other.phoneNotifications?.length || 0)
+      ? base.phoneNotifications
+      : other.phoneNotifications;
 
   return {
     ...other,
     ...base,
     musicReleases: mergedReleases,
     distributionHistory: mergedDistro,
+    ...(mergedBeefs ? { beefs: mergedBeefs } : {}),
+    ...(mergedPhoneNotifications
+      ? { phoneNotifications: mergedPhoneNotifications }
+      : {}),
     economy: base.economy || other.economy
       ? {
           ...(other.economy || base.economy!),

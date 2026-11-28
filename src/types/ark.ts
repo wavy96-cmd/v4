@@ -400,6 +400,8 @@ export interface ShowbizPhonePost {
   bridgedToStoryAt?: number;
   /** Đánh dấu bài đăng thuộc nhóm tin đồn / scandal / drama showbiz để hỗ trợ nút Ẩn/Hiện drama */
   isDrama?: boolean;
+  /** Số bình luận mới chưa đọc từ NPC/fan trên bài đăng của Main */
+  unreadCommentCount?: number;
   /** Mốc thời gian trong game (tổng số phút từ storyClock) tại lúc đăng */
   storyClockMinutes?: number;
   /** Nhãn ngày/giờ trong game (VD: "15/06/2025 · 20:15") */
@@ -1356,6 +1358,12 @@ export interface ShowbizPhoneState {
   rapidLikeEvents?: ShowbizRapidLikeEvent[];
   /** Các bài bàn tán fan & tin đồn nhẹ trên mục Threads (tách khỏi MXH chính để mượt trên mobile) */
   threadsPosts?: ShowbizThreadsPost[];
+  /** Hệ thống Beef Showbiz giúp tăng tốc Fame / Streams / Drama hai chiều và lưu bền vững */
+  beefs?: ShowbizBeefItem[];
+  /** Trung tâm thông báo điện thoại của Main (DM mới, nhóm mới, NPC comment bài Main, biến động Beef) */
+  phoneNotifications?: ShowbizPhoneNotificationItem[];
+  /** Các turnId đã quét hoạt động nhắn tin/comment NPC để không ghi trùng sau reload */
+  processedPhoneActivityTurnIds?: string[];
   /** Số phiên bản state tăng dần để chống ghi đè ngược khi reload trên mobile */
   stateRevision?: number;
 }
@@ -1401,7 +1409,7 @@ export interface ShowbizThreadsPost {
   authorBadge?: string;
   targetName?: string;
   targetHandle?: string;
-  triggerKind: 'rapid_like' | 'gossip' | 'mc_post' | 'story_buzz';
+  triggerKind: 'rapid_like' | 'gossip' | 'mc_post' | 'story_buzz' | 'beef';
   content: string;
   photoHint?: string;
   likes: number;
@@ -1413,6 +1421,84 @@ export interface ShowbizThreadsPost {
   storyDateLabel?: string;
   storyDayKey?: string;
   sourceEventId?: string;
+}
+
+export type ShowbizBeefStatus =
+  | 'brewing'
+  | 'escalating'
+  | 'viral_peak'
+  | 'truce'
+  | 'ended';
+
+export type ShowbizBeefRoundKind =
+  | 'subtweet'
+  | 'call_out'
+  | 'diss_track'
+  | 'rival_reply'
+  | 'media_storm'
+  | 'truce';
+
+export interface ShowbizBeefRound {
+  id: string;
+  actor: 'mc' | 'rival' | 'media';
+  actorName: string;
+  kind: ShowbizBeefRoundKind;
+  title?: string;
+  genre?: string;
+  content: string;
+  reactionSummary: string;
+  fameGain: number;
+  streamBoost: number;
+  heatDelta: number;
+  createdAt: number;
+  storyDateLabel?: string;
+}
+
+export interface ShowbizBeefItem {
+  id: string;
+  targetName: string;
+  targetHandle: string;
+  targetRole: string;
+  targetFollowers?: number;
+  reason: string;
+  status: ShowbizBeefStatus;
+  /** Độ nóng dư luận 0–100 */
+  heatLevel: number;
+  /** Hệ số nhân tốc độ tăng Fame & Streams (VD: 1.35x -> 2.85x) */
+  fameVelocityMultiplier: number;
+  /** Áp lực hình ảnh / PR (0–100, càng cao càng dễ tạo drama hai chiều hoặc nhãn hàng để ý) */
+  imagePressure: number;
+  publicSentiment: 'mc_favored' | 'split' | 'backlash_risk';
+  totalFameGained: number;
+  totalStreamBoost: number;
+  dissTrackTitle?: string;
+  dissGenre?: string;
+  rounds: ShowbizBeefRound[];
+  startedAt: number;
+  lastUpdatedAt: number;
+  storyDateLabel?: string;
+  storyDayKey?: string;
+  lastTickClockMinutes?: number;
+}
+
+export type ShowbizPhoneNotificationKind =
+  | 'dm'
+  | 'group'
+  | 'post_comment'
+  | 'beef'
+  | 'threads';
+
+export interface ShowbizPhoneNotificationItem {
+  id: string;
+  kind: ShowbizPhoneNotificationKind;
+  senderName: string;
+  senderHandle?: string;
+  preview: string;
+  targetId: string;
+  targetTitle?: string;
+  read?: boolean;
+  createdAt: number;
+  storyDateLabel?: string;
 }
 
 export type ShowbizStoryChartScope =

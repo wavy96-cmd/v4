@@ -22,6 +22,8 @@ import {
   formatUsd,
   SHOWBIZ_FASHION_LINE_LABELS,
 } from './showbizEconomy';
+import { computeActiveBeefFameMultiplier } from './showbizBeefEngine';
+import { resolveMusicGenreProfile } from './showbizMusicGenres';
 import { getStoryBoundCompanionFromState } from './storage';
 
 export interface ShowbizPovMainSwitchInput {
@@ -869,9 +871,14 @@ export function buildShowbizPovContextBlock(
     );
   }
 
-  // D3. Threads Fan Rumor & Rapid-Like Buzz
+  // D3. Threads Fan Rumor, Beef & Rapid-Like Buzz
   const hotThreads = (phone.threadsPosts || [])
-    .filter((t) => t.triggerKind === 'rapid_like' || t.triggerKind === 'mc_post')
+    .filter(
+      (t) =>
+        t.triggerKind === 'rapid_like' ||
+        t.triggerKind === 'mc_post' ||
+        t.triggerKind === 'beef',
+    )
     .slice(0, 3);
   if (hotThreads.length > 0) {
     const thLines = hotThreads.map(
@@ -880,6 +887,30 @@ export function buildShowbizPovContextBlock(
     );
     sections.push(
       `Làn sóng bàn tán & soi hint đang nóng trên Threads:\n${thLines.join('\n')}`,
+    );
+  }
+
+  // D4. Active Showbiz Beefs & Two-Way Fame / PR Acceleration
+  const activeBeefs = (phone.beefs || [])
+    .filter((b) => b.status !== 'ended')
+    .slice(0, 3);
+  if (activeBeefs.length > 0) {
+    const beefMeta = computeActiveBeefFameMultiplier(phone);
+    const beefLines = activeBeefs.map((b) => {
+      const latestRound = b.rounds[0];
+      const dissNote = b.dissTrackTitle
+        ? ` · Diss Track "${b.dissTrackTitle}" (${b.dissGenre ? resolveMusicGenreProfile(b.dissGenre).shortLabel : 'Hip-Hop'})`
+        : '';
+      const sentimentText =
+        b.publicSentiment === 'mc_favored'
+          ? 'dư luận nghiêng về Main'
+          : b.publicSentiment === 'backlash_risk'
+            ? 'tranh cãi gay gắt / áp lực PR cao'
+            : 'dư luận chia hai phe';
+      return `- Beef với ${b.targetName} (${b.targetHandle}) [Độ nóng ${b.heatLevel}/100 · Fame ×${b.fameVelocityMultiplier} · Áp lực PR ${b.imagePressure}/100 · ${sentimentText}${dissNote}]: ${compactClip(latestRound?.content || b.reason, 130)}`;
+    });
+    sections.push(
+      `Các vụ BEEF Showbiz đang nóng của ${mc.displayName} (Tổng hệ số tăng tốc Fame/Streams hiện tại: ×${beefMeta.multiplier} — tạo hiệu ứng hai chiều: fan hype/chế meme, đối thủ đáp trả, báo chí bùng nổ & áp lực hình ảnh):\n${beefLines.join('\n')}`,
     );
   }
 
