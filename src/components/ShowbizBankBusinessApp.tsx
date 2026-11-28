@@ -3,6 +3,7 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Award,
   Briefcase,
   Building2,
   Camera,
@@ -23,21 +24,23 @@ import {
   Lock,
   Mic,
   Package,
-  Pencil,
   Plus,
   Radio,
   ReceiptText,
   RefreshCw,
   Scale,
   Share2,
+  Shirt,
   ShoppingBag,
   Sliders,
   Sparkles,
+  Store,
   Trash2,
   TrendingDown,
   TrendingUp,
   Upload,
   Wallet,
+  Wand2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -70,6 +73,7 @@ import {
   SHOWBIZ_REAL_ESTATE_MARKET,
   SHOWBIZ_STUDIO_EQUIPMENT_MARKET,
   addPersonalEquipmentItem,
+  addProductItemToShowbizVenture,
   advanceShowbizVenturesByStoryClock,
   buyShowbizGarageVehicle,
   buyShowbizRealEstate,
@@ -106,6 +110,12 @@ import {
   updateShowbizStudioWavFile,
 } from '../utils/showbizEconomy';
 import {
+  DEFAULT_FASHION_MAX_SLOTS,
+  DEFAULT_FASHION_MAX_UNITS_CAP,
+  buildSingleProductStoryPrompt,
+  getVentureCapacityInfo,
+} from '../utils/showbizFashionStudio';
+import {
   VEHICLE_TYPE_OPTIONS,
   getVehicleTypeLabel,
 } from '../utils/characterPreset';
@@ -114,6 +124,15 @@ import { getShowbizMcProfile } from '../utils/showbizPhone';
 import { getStoryClockStamp } from '../utils/storyClock';
 import { useHorizontalDragScroll } from '../utils/useHorizontalDragScroll';
 import { CurrencyInput } from './CurrencyInput';
+import {
+  ShowbizVentureFashionStudio,
+  type VentureStudioTab,
+} from './ShowbizVentureFashionStudio';
+import { ShowbizWardrobeAndShopView } from './ShowbizWardrobeAndShopView';
+import {
+  REAL_FASHION_HOUSES,
+  makeMcOwnHouseId,
+} from '../utils/showbizWardrobeShop';
 
 async function compressAssetThumbnail(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -382,6 +401,10 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
   const [ventureMarketingUsd, setVentureMarketingUsd] = useState<number>(3500);
   const [ventureOperatingPerCycleUsd, setVentureOperatingPerCycleUsd] =
     useState<number>(650);
+  const [ventureMaxSlots, setVentureMaxSlots] = useState<number>(DEFAULT_FASHION_MAX_SLOTS);
+  const [ventureMaxUnitsCap, setVentureMaxUnitsCap] = useState<number>(
+    DEFAULT_FASHION_MAX_UNITS_CAP,
+  );
   const [ventureAiDemandScore, setVentureAiDemandScore] = useState<number | undefined>(undefined);
   const [ventureAiProjectionNote, setVentureAiProjectionNote] = useState('');
   const [ventureEstimating, setVentureEstimating] = useState(false);
@@ -391,30 +414,25 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
   const [ventureMetaStyle, setVentureMetaStyle] = useState('');
   const [ventureMetaDetails, setVentureMetaDetails] = useState('');
 
-  // Inline item-adder & image uploader for active ventures
+  // Inline fashion product studio (Quick catalog + Custom design + Expert review) per active venture
   const [editingVentureId, setEditingVentureId] = useState<string | null>(null);
-  const [addItemName, setAddItemName] = useState('');
-  const [addItemType, setAddItemType] = useState<ShowbizFashionProductType>('shoes');
-  const [addItemSubStyle, setAddItemSubStyle] = useState('Sneaker Low-Top');
-  const [addItemPrice, setAddItemPrice] = useState<number>(180);
-  const [addItemCost, setAddItemCost] = useState<number>(58);
-  const [addItemQty, setAddItemQty] = useState<number>(300);
-  const [addItemColors, setAddItemColors] = useState('');
-  const [addItemStyle, setAddItemStyle] = useState('');
-  const [addItemDetails, setAddItemDetails] = useState('');
-  const [addItemImg, setAddItemImg] = useState('');
-  const [addItemThumb, setAddItemThumb] = useState('');
+  const [editingStudioTab, setEditingStudioTab] = useState<VentureStudioTab>('quick');
+  const [expandedReviewItemId, setExpandedReviewItemId] = useState<string | null>(null);
 
   const ventureCoverInputRef = useRef<HTMLInputElement | null>(null);
   const draftItemImgInputRef = useRef<HTMLInputElement | null>(null);
   const pendingDraftItemIdRef = useRef<string | null>(null);
   const existingItemImgInputRef = useRef<HTMLInputElement | null>(null);
   const pendingExistingUploadRef = useRef<
-    { kind: 'venture_cover'; ventureId: string } | { kind: 'item_img'; ventureId: string; itemId: string } | { kind: 'new_item_draft' } | null
+    { kind: 'venture_cover'; ventureId: string } | { kind: 'item_img'; ventureId: string; itemId: string } | null
   >(null);
 
-  // Real Estate / Garage / Equipment quick drawers inside BĐS & Garage tab
-  const [assetSubView, setAssetSubView] = useState<'realestate' | 'garage' | 'equipment'>('realestate');
+  // Real Estate / Garage / Equipment / Wardrobe & Fashion Shop sub-views inside Assets tab
+  const [assetSubView, setAssetSubView] = useState<'wardrobe' | 'realestate' | 'garage' | 'equipment'>('wardrobe');
+  const [selectedShopHouseId, setSelectedShopHouseId] = useState<string | null>(null);
+  const [ventureFashionHouseId, setVentureFashionHouseId] = useState<string>(() =>
+    makeMcOwnHouseId(economy.companyName || 'Wavy Atelier'),
+  );
   const [showReMarket, setShowReMarket] = useState(false);
   const [reRegionFilter, setReRegionFilter] = useState<
     'all' | 'us_la' | 'korea' | 'japan' | 'china' | 'europe' | 'other'
@@ -505,11 +523,18 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
     [economy.contracts],
   );
 
+  const ownedWardrobe = economy.wardrobe || [];
   const ownedRealEstate = economy.realEstate || [];
   const ownedGarage = economy.garage || [];
   const ownedEquipment = economy.equipmentCatalog || [];
   const totalAssetItemCount =
-    ownedRealEstate.length + ownedGarage.length + ownedEquipment.length;
+    ownedWardrobe.length + ownedRealEstate.length + ownedGarage.length + ownedEquipment.length;
+
+  const handleOpenFashionHouseShop = (houseId: string) => {
+    setSelectedShopHouseId(houseId);
+    setAssetSubView('wardrobe');
+    setInnerTab('assets');
+  };
 
   const activeBalance =
     accountMode === 'company'
@@ -732,11 +757,7 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
     if (!file || !target) return;
     try {
       const bundle = await compressMusicCoverBundle(file);
-      if (target.kind === 'new_item_draft') {
-        setAddItemImg(bundle.coverAvatarData || '');
-        setAddItemThumb(bundle.coverThumbData || '');
-        onShowBanner?.('Đã gắn ảnh cho mẫu mới.', 'info');
-      } else if (target.kind === 'venture_cover') {
+      if (target.kind === 'venture_cover') {
         onUpdateEconomy((prev) =>
           updateShowbizBusinessVenture(prev, target.ventureId, {
             coverImageData: bundle.coverAvatarData || '',
@@ -836,6 +857,18 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
           }
         : undefined;
 
+    const ownHouseId = makeMcOwnHouseId(economy.companyName || `${mc.name || 'Wavy'} Atelier`);
+    const resolvedLaunchHouseId = isFashionBuilderMode
+      ? ventureFashionHouseId || ownHouseId
+      : undefined;
+    const resolvedLaunchHouseName = isFashionBuilderMode
+      ? resolvedLaunchHouseId === ownHouseId
+        ? economy.companyName || `${mc.name || 'Wavy'} Atelier`
+        : REAL_FASHION_HOUSES.find((h) => h.id === resolvedLaunchHouseId)?.name ||
+          economy.companyName ||
+          `${mc.name || 'Wavy'} Atelier`
+      : undefined;
+
     const res = launchShowbizBusinessVenture(economy, {
       name:
         ventureName.trim() ||
@@ -849,7 +882,18 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
       riskLevel: tpl?.riskLevel,
       dropCode: isFashionBuilderMode ? ventureDropCode.trim() || undefined : undefined,
       fashionLine: isFashionBuilderMode ? ventureFashionLine : undefined,
+      fashionHouseId: resolvedLaunchHouseId,
+      fashionHouseName: resolvedLaunchHouseName,
       items: validItems,
+      maxProductSlots: isFashionBuilderMode
+        ? Math.max(validItems?.length || 1, Math.round(ventureMaxSlots || DEFAULT_FASHION_MAX_SLOTS))
+        : undefined,
+      maxTotalUnitsCap: isFashionBuilderMode
+        ? Math.max(
+            draftBstSummary.totalBatch || 100,
+            Math.round(ventureMaxUnitsCap || DEFAULT_FASHION_MAX_UNITS_CAP),
+          )
+        : undefined,
       marketingCostUsd: isFashionBuilderMode ? ventureMarketingUsd : undefined,
       operatingCostPerCycleUsd: isFashionBuilderMode
         ? ventureOperatingPerCycleUsd
@@ -868,6 +912,8 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
     onUpdateEconomy(() => res.nextEconomy);
     setVentureName('');
     setVentureDropCode(`BST-0${economy.ventures.length + 2}`);
+    setVentureMaxSlots(DEFAULT_FASHION_MAX_SLOTS);
+    setVentureMaxUnitsCap(DEFAULT_FASHION_MAX_UNITS_CAP);
     setVentureCoverImageData('');
     setVentureCoverThumbData('');
     setVentureMetaColors('');
@@ -880,7 +926,7 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
     setDrawer('none');
     setInnerTab('ventures');
     onShowBanner?.(
-      `Đã khởi chạy ${res.venture.dropCode ? `[${res.venture.dropCode}] ` : ''}"${res.venture.name}" (Giải ngân ${formatUsd(res.venture.investedUsd)}).`,
+      `Đã khởi chạy ${res.venture.dropCode ? `[${res.venture.dropCode}] ` : ''}"${res.venture.name}" (Giải ngân ${formatUsd(res.venture.investedUsd)})${res.venture.fashionHouseName ? ` · Tự động niêm yết tại Shop ${res.venture.fashionHouseName}` : ''}.`,
       'info',
     );
   };
@@ -908,42 +954,101 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
     );
   };
 
-  const handleAddItemToExistingVenture = (venture: ShowbizBusinessVenture) => {
-    const cleanName = addItemName.trim();
-    if (!cleanName) {
-      onShowBanner?.('Hãy nhập tên mẫu sản phẩm mới.', 'err');
-      return;
+  const handleCommitStudioItem = (
+    venture: ShowbizBusinessVenture,
+    params: {
+      item: ShowbizVentureProductItem;
+      bridgeToStory: boolean;
+      publishToMxh: boolean;
+    },
+  ): boolean => {
+    const res = addProductItemToShowbizVenture(economy, venture.id, params.item);
+    if (!res.ok) {
+      onShowBanner?.(res.error, 'err');
+      return false;
     }
-    const newItem: ShowbizVentureProductItem = {
-      id: `vitem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      name: cleanName.slice(0, 90),
-      productType: addItemType,
-      subStyle: addItemSubStyle.trim() || undefined,
-      unitPriceUsd: Math.max(1, Number(addItemPrice) || 100),
-      unitCostUsd: Math.max(0, Number(addItemCost) || 35),
-      batchQty: Math.max(1, Math.round(Number(addItemQty) || 200)),
-      soldQty: 0,
-      ...(addItemImg ? { imageData: addItemImg } : {}),
-      ...(addItemThumb ? { thumbData: addItemThumb } : {}),
-      imageMeta: {
-        objectType: `${SHOWBIZ_FASHION_LINE_LABELS[addItemType]}${addItemSubStyle ? ` (${addItemSubStyle})` : ''}`,
-        ...(addItemColors.trim() ? { colors: addItemColors.trim() } : {}),
-        ...(addItemStyle.trim() ? { styleOrMaterial: addItemStyle.trim() } : {}),
-        ...(addItemDetails.trim() ? { keyDetails: addItemDetails.trim() } : {}),
-      },
-    };
-    onUpdateEconomy((prev) =>
-      updateShowbizBusinessVenture(prev, venture.id, {
-        items: [...(venture.items || []), newItem],
-      }),
+
+    onUpdateEconomy(() => res.nextEconomy);
+    const nextCap = getVentureCapacityInfo(res.updatedVenture);
+    const item = res.addedItem;
+    const reviewNote = item.expertReview
+      ? ` · Chuyên gia ${item.expertReview.overallScore}/100 (Hạng ${item.expertReview.grade})`
+      : '';
+    const shopHouseNote = item.fashionHouseName || res.updatedVenture.fashionHouseName || economy.companyName;
+    onShowBanner?.(
+      `${item.origin === 'custom_design' ? 'Đã đưa mẫu tự thiết kế ra thị trường' : 'Đã thêm nhanh mẫu'}: "${item.name}" (${item.batchQty.toLocaleString('en-US')} sp · Vốn SX -${formatUsd(res.productionCostUsd)}${reviewNote} · Niêm yết tại Shop ${shopHouseNote} · Dự án: ${nextCap.usedSlots}/${nextCap.maxSlots} mẫu).`,
+      'info',
     );
-    setAddItemName('');
-    setAddItemColors('');
-    setAddItemStyle('');
-    setAddItemDetails('');
-    setAddItemImg('');
-    setAddItemThumb('');
-    onShowBanner?.(`Đã thêm mẫu "${cleanName}" vào "${venture.name}".`, 'info');
+
+    if (params.publishToMxh && onPublishShowcasePost) {
+      const now = Date.now();
+      const stamp = getStoryClockStamp(state.memory?.storyClock);
+      const imageData = item.imageData || res.updatedVenture.coverImageData || '';
+      const imageThumb = item.thumbData || res.updatedVenture.coverThumbData || '';
+      const designBits = [
+        item.subStyle ? `Phom: ${item.subStyle}` : '',
+        item.material ? `Chất liệu: ${item.material}` : '',
+        item.colorPattern ? `Màu/Họa tiết: ${item.colorPattern}` : '',
+        item.styleVibe ? `Vibe: ${item.styleVibe}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      const metaCaption = formatVisualImageMetaSummary(item.imageMeta);
+      const post: ShowbizPhonePost = {
+        id: `sb_post_item_${now}`,
+        authorId: 'mc',
+        authorName: mc.name,
+        authorHandle: mc.handle,
+        authorRole: mc.role,
+        authorType: 'user',
+        verified: true,
+        authorAvatarData: mc.avatarData,
+        isMc: true,
+        content: [
+          `✨ RA MẮT MẪU ${item.origin === 'custom_design' ? 'TỰ THIẾT KẾ ĐỘC QUYỀN' : 'MỚI'} — ${item.name.toUpperCase()} (${res.updatedVenture.name})`,
+          designBits,
+          item.conceptNote ? `“${item.conceptNote}”` : '',
+          `Giá bán lẻ: ${formatUsd(item.unitPriceUsd)} · Giới hạn ${item.batchQty.toLocaleString('en-US')} sản phẩm${item.expertReview ? ` · Hội đồng thẩm định ${item.expertReview.overallScore}/100 (Hạng ${item.expertReview.grade})` : ''}.`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        ...(imageData ? { imageData, imageUpdatedAt: now } : {}),
+        ...(imageThumb ? { coverThumbData: imageThumb } : {}),
+        ...(metaCaption ? { imageCaption: metaCaption } : {}),
+        ...(item.imageMeta ? { imageMeta: item.imageMeta } : {}),
+        locationTag: `${economy.companyName} Atelier`,
+        hashtags: [
+          res.updatedVenture.dropCode
+            ? `#${res.updatedVenture.dropCode.replace(/[^a-zA-Z0-9]/g, '')}`
+            : '#NewDrop',
+          `#${(mc.name || 'Wavy').replace(/\s+/g, '')}`,
+          item.origin === 'custom_design' ? '#CustomDesign' : '#FashionDrop',
+        ],
+        likes: 1,
+        shares: 0,
+        likedByMc: true,
+        sharedByMc: false,
+        comments: [],
+        createdAt: now,
+        storyClockMinutes: stamp.clockMinutes,
+        storyDateLabel: stamp.dateLabel,
+        storyDayKey: stamp.dayKey,
+      };
+      void onPublishShowcasePost(post);
+    }
+
+    if (params.bridgeToStory) {
+      onBridgeToStory(
+        buildSingleProductStoryPrompt({
+          mcName: mc.name || 'Wavy',
+          companyName: economy.companyName,
+          venture: res.updatedVenture,
+          item,
+        }),
+      );
+    }
+
+    return true;
   };
 
   const handleShowcaseVentureToMxh = (venture: ShowbizBusinessVenture) => {
@@ -1058,18 +1163,24 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
 
   const handleBridgeVenture = (venture: ShowbizBusinessVenture) => {
     const snap = computeVentureFinancialSnapshot(venture);
+    const cap = getVentureCapacityInfo(venture);
     const visualSummary = formatVisualImageMetaSummary(venture.imageMeta);
     const itemsDetail =
       venture.items && venture.items.length > 0
-        ? `\nDanh sách mẫu sản phẩm:\n${venture.items
+        ? `\nDanh sách mẫu sản phẩm (${cap.usedSlots}/${cap.maxSlots} mẫu · ${cap.usedUnits.toLocaleString('en-US')}/${cap.maxUnits.toLocaleString('en-US')} sp):\n${venture.items
             .map((it) => {
               const m = formatVisualImageMetaSummary(it.imageMeta);
-              return `- ${it.name} (${SHOWBIZ_FASHION_LINE_LABELS[it.productType]}${it.subStyle ? `/${it.subStyle}` : ''}) · Giá bán ${formatUsd(it.unitPriceUsd)} · Đã bán ${it.soldQty}/${it.batchQty}${m ? ` · Ngoại hình/chi tiết: ${m}` : ''}`;
+              const originPrefix = it.origin === 'custom_design' ? '[Tự thiết kế] ' : '';
+              const reviewNote = it.expertReview
+                ? ` · Chuyên gia thẩm định ${it.expertReview.overallScore}/100 (Hạng ${it.expertReview.grade})`
+                : '';
+              const matBits = [it.material, it.colorPattern, it.styleVibe].filter(Boolean).join(' / ');
+              return `- ${originPrefix}${it.name} (${SHOWBIZ_FASHION_LINE_LABELS[it.productType]}${it.subStyle ? `/${it.subStyle}` : ''}) · Giá bán ${formatUsd(it.unitPriceUsd)} · Đã bán ${it.soldQty}/${it.batchQty}${matBits ? ` · Thiết kế: ${matBits}` : m ? ` · Ngoại hình/chi tiết: ${m}` : ''}${reviewNote}`;
             })
             .join('\n')}`
         : '';
     onBridgeToStory(
-      `[Cập nhật từ Điện thoại Showbiz — Công ty & Dự án ${venture.dropCode ? `[${venture.dropCode}]` : ''}]\nDự án/BST "${venture.name}" (${getBusinessCategoryLabel(venture.category)}${venture.fashionLine ? ` — ${SHOWBIZ_FASHION_LINE_LABELS[venture.fashionLine]}` : ''}) thuộc ${venture.account === 'company' ? economy.companyName : mc.name}.${visualSummary ? `\nNhận diện thiết kế tổng thể: ${visualSummary}.` : ''}${itemsDetail}\nTài chính hiện tại: Định giá ${formatUsd(venture.valuationUsd)}, Doanh thu thực tế ${formatUsd(snap.actualGrossRevenueUsd)}${snap.projectedGrossRevenueUsd > 0 ? ` / Dự kiến ${formatUsd(snap.projectedGrossRevenueUsd)}` : ''}, Lãi/lỗ ròng ${formatUsd(venture.totalProfitUsd, { signed: true })}${snap.totalBatchQty > 0 ? `, Tiến độ bán ${snap.totalSoldQty}/${snap.totalBatchQty} sp (${snap.sellThroughPct}%)` : ''}.${venture.lastStoryImpact ? `\nGhi nhận gần nhất: ${venture.lastStoryImpact}.` : ''}\nHãy đưa sản phẩm/BST này vào mạch truyện hiện tại và để NPC/fan nhận xét đúng tên mẫu, kiểu dáng, màu sắc và chi tiết thiết kế.`,
+      `[Cập nhật từ Điện thoại Showbiz — Công ty & Dự án ${venture.dropCode ? `[${venture.dropCode}]` : ''}]\nDự án/BST "${venture.name}" (${getBusinessCategoryLabel(venture.category)}${venture.fashionLine ? ` — ${SHOWBIZ_FASHION_LINE_LABELS[venture.fashionLine]}` : ''}) thuộc ${venture.account === 'company' ? economy.companyName : mc.name}.${visualSummary ? `\nNhận diện thiết kế tổng thể: ${visualSummary}.` : ''}${itemsDetail}\nTài chính hiện tại: Định giá ${formatUsd(venture.valuationUsd)}, Doanh thu thực tế ${formatUsd(snap.actualGrossRevenueUsd)}${snap.projectedGrossRevenueUsd > 0 ? ` / Dự kiến ${formatUsd(snap.projectedGrossRevenueUsd)}` : ''}, Lãi/lỗ ròng ${formatUsd(venture.totalProfitUsd, { signed: true })}${snap.totalBatchQty > 0 ? `, Tiến độ bán ${snap.totalSoldQty}/${snap.totalBatchQty} sp (${snap.sellThroughPct}%)` : ''}.${venture.lastStoryImpact ? `\nGhi nhận gần nhất: ${venture.lastStoryImpact}.` : ''}\nHãy đưa sản phẩm/BST này vào mạch truyện hiện tại và để NPC/fan nhận xét đúng tên mẫu, chất liệu, kiểu dáng, màu sắc, điểm chuyên gia và chi tiết thiết kế.`,
     );
   };
 
@@ -2213,7 +2324,7 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                 </div>
               </div>
 
-              {/* Marketing & Operating Costs + Live Financial Projection */}
+              {/* Marketing & Operating Costs + Project Edition Caps */}
               <div className="grid grid-cols-2 gap-2">
                 <label className="flex flex-col rounded-xl bg-[#0a101e] px-2.5 py-1.5 ring-1 ring-inset ring-white/[0.08]">
                   <span className="text-[10px] text-slate-400">Ngân sách Marketing ($)</span>
@@ -2230,6 +2341,61 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                     onChangeValue={setVentureOperatingPerCycleUsd}
                     className="mt-0.5 w-full bg-transparent text-xs font-bold text-slate-100 tabular-nums focus:outline-none"
                   />
+                </label>
+                <label className="flex flex-col rounded-xl bg-[#0a101e] px-2.5 py-1.5 ring-1 ring-inset ring-white/[0.08]">
+                  <span className="text-[10px] text-slate-400">Giới hạn số mẫu / dự án</span>
+                  <input
+                    type="number"
+                    min={Math.max(1, ventureItems.length)}
+                    max={24}
+                    value={ventureMaxSlots}
+                    onChange={(e) =>
+                      setVentureMaxSlots(
+                        Math.max(ventureItems.length, Math.min(24, Math.round(Number(e.target.value) || 8))),
+                      )
+                    }
+                    className="mt-0.5 w-full bg-transparent text-xs font-bold text-amber-200 tabular-nums focus:outline-none"
+                  />
+                </label>
+                <label className="flex flex-col rounded-xl bg-[#0a101e] px-2.5 py-1.5 ring-1 ring-inset ring-white/[0.08]">
+                  <span className="text-[10px] text-slate-400">Trần sản lượng / dự án (sp)</span>
+                  <input
+                    type="number"
+                    min={Math.max(50, draftBstSummary.totalBatch)}
+                    max={100000}
+                    step={100}
+                    value={ventureMaxUnitsCap}
+                    onChange={(e) =>
+                      setVentureMaxUnitsCap(
+                        Math.max(draftBstSummary.totalBatch || 50, Math.round(Number(e.target.value) || 3000)),
+                      )
+                    }
+                    className="mt-0.5 w-full bg-transparent text-xs font-bold text-sky-200 tabular-nums focus:outline-none"
+                  />
+                </label>
+                <label className="col-span-2 flex flex-col rounded-xl bg-[#0a101e] px-2.5 py-1.5 ring-1 ring-inset ring-emerald-400/25">
+                  <span className="text-[10px] text-emerald-300">
+                    Nhà mốt / Cửa hàng phân phối (tự động niêm yết lên Shop khi mở bán)
+                  </span>
+                  <select
+                    value={ventureFashionHouseId}
+                    onChange={(e) => setVentureFashionHouseId(e.target.value)}
+                    className="mt-0.5 w-full bg-transparent text-xs font-bold text-slate-100 focus:outline-none"
+                  >
+                    <option
+                      value={makeMcOwnHouseId(economy.companyName || `${mc.name || 'Wavy'} Atelier`)}
+                      className="bg-[#0e1628]"
+                    >
+                      {economy.companyName || `${mc.name || 'Wavy'} Atelier`} (Nhà mốt của Main)
+                    </option>
+                    <optgroup label="Collab với 36 Nhà mốt thực tế" className="bg-[#0e1628]">
+                      {REAL_FASHION_HOUSES.map((h) => (
+                        <option key={h.id} value={h.id} className="bg-[#0e1628]">
+                          {h.name} ({h.originCountry})
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
                 </label>
               </div>
 
@@ -2411,8 +2577,8 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          <Home className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">BĐS·Xe ({totalAssetItemCount})</span>
+          <Shirt className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">Tủ đồ·BĐS ({totalAssetItemCount})</span>
         </button>
         <button
           type="button"
@@ -2428,48 +2594,77 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
         </button>
       </div>
 
-      {/* PERSONAL ASSETS: BĐS, GARAGE & STUDIO/CATALOG */}
+      {/* PERSONAL ASSETS: TỦ ĐỒ & SHOP 36+ NHÀ MỐT, BĐS, GARAGE & STUDIO */}
       {innerTab === 'assets' && (
         <div className="space-y-2.5">
           {/* Sub-tabs */}
-          <div className="grid grid-cols-3 gap-1 rounded-xl bg-[#0d1424] p-1 ring-1 ring-inset ring-white/[0.06]">
+          <div className="grid grid-cols-4 gap-1 rounded-xl bg-[#0d1424] p-1 ring-1 ring-inset ring-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => setAssetSubView('wardrobe')}
+              className={`flex min-h-[34px] items-center justify-center gap-1 rounded-lg px-1 text-[10.5px] font-semibold ${
+                assetSubView === 'wardrobe'
+                  ? 'bg-violet-500/24 text-violet-100 ring-1 ring-inset ring-violet-400/45'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Shirt className="h-3 w-3 shrink-0" />
+              <span className="truncate">Tủ·Shop</span>
+            </button>
             <button
               type="button"
               onClick={() => setAssetSubView('realestate')}
-              className={`flex min-h-[34px] items-center justify-center gap-1 rounded-lg text-[11px] font-semibold ${
+              className={`flex min-h-[34px] items-center justify-center gap-1 rounded-lg px-1 text-[10.5px] font-semibold ${
                 assetSubView === 'realestate'
                   ? 'bg-emerald-500/22 text-emerald-100 ring-1 ring-inset ring-emerald-400/40'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Home className="h-3 w-3 shrink-0" />
-              <span>BĐS ({ownedRealEstate.length})</span>
+              <span className="truncate">BĐS ({ownedRealEstate.length})</span>
             </button>
             <button
               type="button"
               onClick={() => setAssetSubView('garage')}
-              className={`flex min-h-[34px] items-center justify-center gap-1 rounded-lg text-[11px] font-semibold ${
+              className={`flex min-h-[34px] items-center justify-center gap-1 rounded-lg px-1 text-[10.5px] font-semibold ${
                 assetSubView === 'garage'
                   ? 'bg-amber-500/22 text-amber-100 ring-1 ring-inset ring-amber-400/40'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Car className="h-3 w-3 shrink-0" />
-              <span>Garage ({ownedGarage.length})</span>
+              <span className="truncate">Xe ({ownedGarage.length})</span>
             </button>
             <button
               type="button"
               onClick={() => setAssetSubView('equipment')}
-              className={`flex min-h-[34px] items-center justify-center gap-1 rounded-lg text-[11px] font-semibold ${
+              className={`flex min-h-[34px] items-center justify-center gap-1 rounded-lg px-1 text-[10.5px] font-semibold ${
                 assetSubView === 'equipment'
                   ? 'bg-sky-500/22 text-sky-100 ring-1 ring-inset ring-sky-400/40'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Disc3 className="h-3 w-3 shrink-0" />
-              <span>Studio ({ownedEquipment.length})</span>
+              <span className="truncate">Studio ({ownedEquipment.length})</span>
             </button>
           </div>
+
+          {/* WARDROBE & 36+ FASHION HOUSES SHOP SECTION */}
+          {assetSubView === 'wardrobe' && (
+            <ShowbizWardrobeAndShopView
+              state={state}
+              phone={phone}
+              economy={economy}
+              mcName={mc.name || 'Wavy'}
+              accountMode={accountMode}
+              initialSelectedHouseId={selectedShopHouseId}
+              onClearInitialHouseId={() => setSelectedShopHouseId(null)}
+              onUpdateEconomy={onUpdateEconomy}
+              onOpenLightbox={onOpenLightbox}
+              onBridgeToStory={onBridgeToStory}
+              onShowBanner={onShowBanner}
+            />
+          )}
 
           {/* REAL ESTATE SECTION */}
           {assetSubView === 'realestate' && (
@@ -3937,7 +4132,7 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
 
       {/* MULTI-SLOT VENTURES & FASHION BST LIST */}
       {innerTab === 'ventures' && (
-        <div className="space-y-2.5">
+        <div id="ventures-list-container" className="space-y-2.5">
           {economy.ventures.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0e1628] px-3 py-2">
               <div className="min-w-0 text-[11px] text-slate-300">
@@ -3969,8 +4164,11 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
               const isExited = v.status === 'exited';
               const profitPos = v.totalProfitUsd >= 0;
               const snap = computeVentureFinancialSnapshot(v);
+              const cap = getVentureCapacityInfo(v);
               const hasItems = Boolean(v.items && v.items.length > 0);
               const isEditingThis = editingVentureId === v.id;
+              const ventureAccountBalance =
+                v.account === 'company' ? economy.companyBalanceUsd : economy.personalBalanceUsd;
               const coverSrc =
                 v.coverImageData ||
                 v.coverThumbData ||
@@ -4074,101 +4272,278 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                     </div>
                   </div>
 
-                  {/* Sell-Through Progress Bar & Financial KPI Strip for BST / Item Ventures */}
-                  {hasItems && (
-                    <div className="space-y-1.5 rounded-xl bg-[#0b1220] p-2.5 ring-1 ring-white/[0.06]">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] tabular-nums">
-                        <span className="font-semibold text-slate-200">
-                          Tiến độ tiêu thụ: {snap.totalSoldQty.toLocaleString('en-US')} /{' '}
-                          {snap.totalBatchQty.toLocaleString('en-US')} sp ({snap.sellThroughPct}%)
-                        </span>
-                        <span className="text-emerald-300 font-semibold">
-                          DT thực tế: {formatUsd(snap.actualGrossRevenueUsd)} /{' '}
-                          <span className="text-slate-400">
-                            {formatUsd(snap.projectedGrossRevenueUsd)}
-                          </span>
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                        <div
-                          className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-sky-400 transition-all"
-                          style={{ width: `${Math.min(100, snap.sellThroughPct)}%` }}
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-400 tabular-nums">
-                        <span>SX: {formatUsd(snap.totalProductionCostUsd)}</span>
-                        {(v.marketingCostUsd || 0) > 0 && (
-                          <span>MKT: {formatUsd(v.marketingCostUsd || 0)}</span>
-                        )}
-                        <span>Vận hành lũy kế: {formatUsd(snap.totalOperatingCostUsd)}</span>
-                        {v.lastSettledStoryDayKey && (
-                          <span>Mốc ngày: {v.lastSettledStoryDayKey}</span>
+                  {/* Project Product Catalog, Edition Cap Indicator & Items Table */}
+                  {(hasItems || v.category === 'fashion_brand') && (
+                    <div className="space-y-2 rounded-xl bg-[#0b1220] p-2.5 ring-1 ring-white/[0.06]">
+                      {/* Edition Cap & Quick Studio Launch Row */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
+                        <div className="min-w-0 space-y-0.5 text-[10.5px] tabular-nums">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-slate-100">
+                              Bảng mẫu sản phẩm ({cap.usedSlots}/{cap.maxSlots} mẫu)
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ring-1 ring-inset ${
+                                cap.isHardCapped
+                                  ? 'bg-rose-500/20 text-rose-200 ring-rose-400/40'
+                                  : cap.isNearCap
+                                    ? 'bg-amber-500/18 text-amber-200 ring-amber-400/35'
+                                    : 'bg-emerald-500/15 text-emerald-200 ring-emerald-400/30'
+                              }`}
+                            >
+                              {cap.isHardCapped
+                                ? 'Đã chạm giới hạn'
+                                : cap.isNearCap
+                                  ? 'Sắp chạm trần'
+                                  : `Còn ${cap.remainingUnits.toLocaleString('en-US')} sp`}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            Giới hạn dự án: {cap.usedUnits.toLocaleString('en-US')} /{' '}
+                            {cap.maxUnits.toLocaleString('en-US')} sp ({cap.unitUsagePct}%)
+                          </div>
+                        </div>
+
+                        {!isExited && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleOpenFashionHouseShop(
+                                  v.fashionHouseId ||
+                                    makeMcOwnHouseId(economy.companyName || `${mc.name || 'Wavy'} Atelier`),
+                                )
+                              }
+                              title={`Mở gian hàng của ${v.fashionHouseName || economy.companyName} trong Shop`}
+                              className="inline-flex min-h-[28px] items-center gap-1 rounded-lg bg-emerald-500/16 px-2 text-[10.5px] font-bold text-emerald-200 ring-1 ring-inset ring-emerald-400/35 transition hover:bg-emerald-500/28"
+                            >
+                              <Store className="h-3 w-3 shrink-0" />
+                              <span className="max-w-[115px] truncate">
+                                Shop {v.fashionHouseName || economy.companyName}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isEditingThis && editingStudioTab === 'quick') {
+                                  setEditingVentureId(null);
+                                } else {
+                                  setEditingVentureId(v.id);
+                                  setEditingStudioTab('quick');
+                                }
+                              }}
+                              className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2 text-[10.5px] font-bold ring-1 ring-inset transition ${
+                                cap.isHardCapped
+                                  ? 'bg-slate-800/80 text-slate-400 ring-white/10'
+                                  : isEditingThis && editingStudioTab === 'quick'
+                                    ? 'bg-sky-500/30 text-sky-50 ring-sky-400/50'
+                                    : 'bg-sky-500/16 text-sky-200 ring-sky-400/30 hover:bg-sky-500/26'
+                              }`}
+                            >
+                              {cap.isHardCapped ? (
+                                <Lock className="h-3 w-3 shrink-0" />
+                              ) : (
+                                <Plus className="h-3 w-3 shrink-0" />
+                              )}
+                              <span>Mẫu nhanh</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isEditingThis && editingStudioTab === 'custom') {
+                                  setEditingVentureId(null);
+                                } else {
+                                  setEditingVentureId(v.id);
+                                  setEditingStudioTab('custom');
+                                }
+                              }}
+                              className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2 text-[10.5px] font-bold ring-1 ring-inset transition ${
+                                cap.isHardCapped
+                                  ? 'bg-slate-800/80 text-slate-400 ring-white/10'
+                                  : isEditingThis && editingStudioTab === 'custom'
+                                    ? 'bg-amber-500/30 text-amber-50 ring-amber-400/55'
+                                    : 'bg-amber-500/16 text-amber-200 ring-amber-400/35 hover:bg-amber-500/26'
+                              }`}
+                            >
+                              <Wand2 className="h-3 w-3 shrink-0" />
+                              <span>Tự thiết kế</span>
+                            </button>
+                          </div>
                         )}
                       </div>
 
-                      {/* Concrete Items Grid */}
-                      <div className="mt-1.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                        {v.items!.map((it) => {
-                          const itPct =
-                            it.batchQty > 0
-                              ? Math.min(100, Math.round((it.soldQty / it.batchQty) * 100))
-                              : 0;
-                          const itMeta = formatVisualImageMetaSummary(it.imageMeta);
-                          return (
-                            <div
-                              key={it.id}
-                              className="flex items-start gap-2 rounded-lg bg-[#121c30] p-2 ring-1 ring-white/[0.06]"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (it.imageData) {
-                                    onOpenLightbox?.(it.imageData);
-                                  } else {
-                                    pendingExistingUploadRef.current = {
-                                      kind: 'item_img',
-                                      ventureId: v.id,
-                                      itemId: it.id,
-                                    };
-                                    existingItemImgInputRef.current?.click();
-                                  }
-                                }}
-                                title={it.imageData ? 'Xem ảnh sản phẩm' : 'Tải ảnh mẫu'}
-                                className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-900 ring-1 ring-white/10"
-                              >
-                                {it.imageData ? (
-                                  <img
-                                    src={it.imageData}
-                                    alt={it.name}
-                                    className="h-full w-full object-cover object-[50%_20%]"
-                                  />
-                                ) : (
-                                  <Camera className="h-3.5 w-3.5 text-slate-500" />
-                                )}
-                              </button>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center justify-between gap-1">
-                                  <span className="truncate text-[11px] font-bold text-slate-100">
-                                    {it.name}
-                                  </span>
-                                  <span className="shrink-0 text-[10.5px] font-bold text-emerald-300 tabular-nums">
-                                    {formatUsd(it.unitPriceUsd)}
-                                  </span>
-                                </div>
-                                <div className="text-[10px] text-slate-400 tabular-nums">
-                                  {it.subStyle || SHOWBIZ_FASHION_LINE_LABELS[it.productType]} · Bán{' '}
-                                  {it.soldQty}/{it.batchQty} ({itPct}%)
-                                </div>
-                                {itMeta && (
-                                  <div className="mt-0.5 truncate text-[9.5px] text-sky-200/80">
-                                    {itMeta}
-                                  </div>
-                                )}
-                              </div>
+                      {/* Sell-Through Progress Bar & Financial KPI Strip */}
+                      {hasItems ? (
+                        <>
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] tabular-nums">
+                              <span className="font-semibold text-slate-200">
+                                Tiến độ tiêu thụ: {snap.totalSoldQty.toLocaleString('en-US')} /{' '}
+                                {snap.totalBatchQty.toLocaleString('en-US')} sp ({snap.sellThroughPct}%)
+                              </span>
+                              <span className="font-semibold text-emerald-300">
+                                DT thực tế: {formatUsd(snap.actualGrossRevenueUsd)} /{' '}
+                                <span className="text-slate-400">
+                                  {formatUsd(snap.projectedGrossRevenueUsd)}
+                                </span>
+                              </span>
                             </div>
-                          );
-                        })}
-                      </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-sky-400 transition-all"
+                                style={{ width: `${Math.min(100, snap.sellThroughPct)}%` }}
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-400 tabular-nums">
+                              <span>SX: {formatUsd(snap.totalProductionCostUsd)}</span>
+                              {(v.marketingCostUsd || 0) > 0 && (
+                                <span>MKT: {formatUsd(v.marketingCostUsd || 0)}</span>
+                              )}
+                              <span>Vận hành lũy kế: {formatUsd(snap.totalOperatingCostUsd)}</span>
+                              {v.lastSettledStoryDayKey && (
+                                <span>Mốc ngày: {v.lastSettledStoryDayKey}</span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Concrete Product Items List */}
+                          <div className="mt-1.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            {v.items!.map((it) => {
+                              const itPct =
+                                it.batchQty > 0
+                                  ? Math.min(100, Math.round((it.soldQty / it.batchQty) * 100))
+                                  : 0;
+                              const itMeta = formatVisualImageMetaSummary(it.imageMeta);
+                              const isReviewExpanded = expandedReviewItemId === it.id;
+                              return (
+                                <div
+                                  key={it.id}
+                                  className="space-y-1.5 rounded-lg bg-[#121c30] p-2 ring-1 ring-white/[0.07]"
+                                >
+                                  <div className="flex items-start gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (it.imageData) {
+                                          onOpenLightbox?.(it.imageData);
+                                        } else {
+                                          pendingExistingUploadRef.current = {
+                                            kind: 'item_img',
+                                            ventureId: v.id,
+                                            itemId: it.id,
+                                          };
+                                          existingItemImgInputRef.current?.click();
+                                        }
+                                      }}
+                                      title={it.imageData ? 'Xem ảnh sản phẩm' : 'Tải ảnh mẫu'}
+                                      className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-900 ring-1 ring-white/10"
+                                    >
+                                      {it.imageData ? (
+                                        <img
+                                          src={it.imageData}
+                                          alt={it.name}
+                                          className="h-full w-full object-cover object-[50%_20%]"
+                                        />
+                                      ) : (
+                                        <Camera className="h-3.5 w-3.5 text-slate-500" />
+                                      )}
+                                    </button>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-start justify-between gap-1">
+                                        <span className="truncate text-[11px] font-bold text-slate-100">
+                                          {it.name}
+                                        </span>
+                                        <span className="shrink-0 text-[10.5px] font-bold text-emerald-300 tabular-nums">
+                                          {formatUsd(it.unitPriceUsd)}
+                                        </span>
+                                      </div>
+                                      <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                                        {it.origin === 'custom_design' && (
+                                          <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[8.5px] font-bold text-amber-200 ring-1 ring-amber-400/35">
+                                            Tự thiết kế
+                                          </span>
+                                        )}
+                                        {it.origin === 'quick_catalog' && (
+                                          <span className="rounded bg-sky-500/18 px-1 py-0.5 text-[8.5px] font-semibold text-sky-200 ring-1 ring-sky-400/30">
+                                            Mẫu nhanh
+                                          </span>
+                                        )}
+                                        {it.expertReview && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setExpandedReviewItemId((cur) =>
+                                                cur === it.id ? null : it.id,
+                                              )
+                                            }
+                                            className="inline-flex items-center gap-0.5 rounded bg-emerald-500/18 px-1.5 py-0.5 text-[8.5px] font-bold text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/28"
+                                          >
+                                            <Award className="h-2.5 w-2.5 shrink-0" />
+                                            <span>
+                                              Chuyên gia {it.expertReview.overallScore}đ · Hạng{' '}
+                                              {it.expertReview.grade}
+                                            </span>
+                                          </button>
+                                        )}
+                                      </div>
+                                      <div className="mt-0.5 text-[10px] text-slate-400 tabular-nums">
+                                        {it.subStyle || SHOWBIZ_FASHION_LINE_LABELS[it.productType]} · Vốn{' '}
+                                        {formatUsd(it.unitCostUsd)} · Bán {it.soldQty}/{it.batchQty} ({itPct}%)
+                                      </div>
+                                      {(it.material || it.colorPattern || it.styleVibe) ? (
+                                        <div className="mt-0.5 truncate text-[9.5px] text-sky-200/85">
+                                          {[it.material, it.colorPattern, it.styleVibe]
+                                            .filter(Boolean)
+                                            .join(' · ')}
+                                        </div>
+                                      ) : (
+                                        itMeta && (
+                                          <div className="mt-0.5 truncate text-[9.5px] text-sky-200/80">
+                                            {itMeta}
+                                          </div>
+                                        )
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* Expandable Saved Expert Panel Verdict */}
+                                  {isReviewExpanded && it.expertReview && (
+                                    <div className="space-y-1 rounded-md bg-[#0a1222] p-2 text-[9.5px] text-slate-300 ring-1 ring-emerald-400/25">
+                                      <div className="font-bold text-emerald-200">
+                                        {it.expertReview.verdictLabel} ({it.expertReview.overallScore}/100)
+                                      </div>
+                                      <p className="leading-snug text-slate-300/90">
+                                        {it.expertReview.summary}
+                                      </p>
+                                      {it.expertReview.panelNotes.map((pn) => (
+                                        <div
+                                          key={pn.expertName}
+                                          className="border-t border-white/[0.05] pt-1 text-[9.5px]"
+                                        >
+                                          <span className="font-semibold text-sky-200">
+                                            {pn.expertName} ({pn.score}đ):
+                                          </span>{' '}
+                                          {pn.comment}
+                                        </div>
+                                      ))}
+                                      {it.conceptNote && (
+                                        <div className="border-t border-white/[0.05] pt-1 italic text-slate-400">
+                                          Ý tưởng: {it.conceptNote}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-[10.5px] text-slate-400">
+                          Chưa có mẫu sản phẩm nào trong bảng. Bấm <strong>Mẫu nhanh</strong> hoặc{' '}
+                          <strong>Tự thiết kế</strong> để thêm mẫu vào BST này.
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -4178,160 +4553,30 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                     </p>
                   )}
 
-                  {/* Inline Add-Item / Photo Editor Drawer for Active Venture */}
+                  {/* Inline Fashion Product Studio Drawer (Quick Add + Custom Design + Expert Review) */}
                   {isEditingThis && !isExited && (
-                    <div className="space-y-2 rounded-xl bg-[#0a101e] p-2.5 ring-1 ring-sky-400/30">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-sky-200">
-                          Thêm mẫu sản phẩm / Đổi ảnh bìa cho "{v.name}"
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            pendingExistingUploadRef.current = {
-                              kind: 'venture_cover',
-                              ventureId: v.id,
-                            };
-                            existingItemImgInputRef.current?.click();
-                          }}
-                          className="text-[10.5px] font-semibold text-sky-300 hover:underline"
-                        >
-                          Đổi ảnh bìa BST
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                        <input
-                          type="text"
-                          value={addItemName}
-                          onChange={(e) => setAddItemName(e.target.value)}
-                          placeholder="Tên mẫu mới (VD: Wavy Hoodie V2)"
-                          className="min-h-[32px] rounded-lg bg-[#131d31] px-2.5 text-[11px] text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none"
-                        />
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <select
-                            value={addItemType}
-                            onChange={(e) => {
-                              const t = e.target.value as ShowbizFashionProductType;
-                              setAddItemType(t);
-                              setAddItemSubStyle(
-                                SHOWBIZ_FASHION_SUBSTYLE_PRESETS[t]?.[0] || '',
-                              );
-                            }}
-                            className="min-h-[32px] rounded-lg bg-[#131d31] px-2 text-[11px] text-slate-200 ring-1 ring-inset ring-white/[0.08]"
-                          >
-                            {(
-                              Object.keys(
-                                SHOWBIZ_FASHION_LINE_LABELS,
-                              ) as ShowbizFashionProductType[]
-                            ).map((k) => (
-                              <option key={k} value={k}>
-                                {SHOWBIZ_FASHION_LINE_LABELS[k]}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            value={addItemSubStyle}
-                            onChange={(e) => setAddItemSubStyle(e.target.value)}
-                            className="min-h-[32px] rounded-lg bg-[#131d31] px-2 text-[11px] text-slate-200 ring-1 ring-inset ring-white/[0.08]"
-                          >
-                            {(SHOWBIZ_FASHION_SUBSTYLE_PRESETS[addItemType] || ['Limited']).map(
-                              (s) => (
-                                <option key={s} value={s}>
-                                  {s}
-                                </option>
-                              ),
-                            )}
-                          </select>
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        <label className="flex flex-col rounded-lg bg-[#131d31] px-2 py-1 ring-1 ring-white/[0.08]">
-                          <span className="text-[9px] text-slate-400">Giá bán ($)</span>
-                          <input
-                            type="number"
-                            min={1}
-                            value={addItemPrice}
-                            onChange={(e) => setAddItemPrice(Math.max(1, Number(e.target.value) || 0))}
-                            className="bg-transparent text-[11px] font-bold text-emerald-300 tabular-nums focus:outline-none"
-                          />
-                        </label>
-                        <label className="flex flex-col rounded-lg bg-[#131d31] px-2 py-1 ring-1 ring-white/[0.08]">
-                          <span className="text-[9px] text-slate-400">Vốn SX ($)</span>
-                          <input
-                            type="number"
-                            min={0}
-                            value={addItemCost}
-                            onChange={(e) => setAddItemCost(Math.max(0, Number(e.target.value) || 0))}
-                            className="bg-transparent text-[11px] font-bold text-amber-200 tabular-nums focus:outline-none"
-                          />
-                        </label>
-                        <label className="flex flex-col rounded-lg bg-[#131d31] px-2 py-1 ring-1 ring-white/[0.08]">
-                          <span className="text-[9px] text-slate-400">Số lượng</span>
-                          <input
-                            type="number"
-                            min={1}
-                            value={addItemQty}
-                            onChange={(e) =>
-                              setAddItemQty(Math.max(1, Math.round(Number(e.target.value) || 0)))
-                            }
-                            className="bg-transparent text-[11px] font-bold text-sky-200 tabular-nums focus:outline-none"
-                          />
-                        </label>
-                      </div>
-                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                        <input
-                          type="text"
-                          value={addItemColors}
-                          onChange={(e) => setAddItemColors(e.target.value)}
-                          placeholder="Màu sắc"
-                          className="min-h-[28px] rounded-lg bg-[#131d31] px-2 text-[10.5px] text-slate-200 placeholder:text-slate-500 ring-1 ring-white/[0.06]"
-                        />
-                        <input
-                          type="text"
-                          value={addItemStyle}
-                          onChange={(e) => setAddItemStyle(e.target.value)}
-                          placeholder="Chất liệu / Kiểu dáng"
-                          className="min-h-[28px] rounded-lg bg-[#131d31] px-2 text-[10.5px] text-slate-200 placeholder:text-slate-500 ring-1 ring-white/[0.06]"
-                        />
-                        <input
-                          type="text"
-                          value={addItemDetails}
-                          onChange={(e) => setAddItemDetails(e.target.value)}
-                          placeholder="Chi tiết nổi bật"
-                          className="min-h-[28px] rounded-lg bg-[#131d31] px-2 text-[10.5px] text-slate-200 placeholder:text-slate-500 ring-1 ring-white/[0.06]"
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            pendingExistingUploadRef.current = { kind: 'new_item_draft' };
-                            existingItemImgInputRef.current?.click();
-                          }}
-                          className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[10.5px] font-semibold text-slate-200 ring-1 ring-white/10 hover:bg-white/[0.1]"
-                        >
-                          <Camera className="h-3 w-3 text-sky-300" />
-                          <span>{addItemImg ? 'Đã chọn ảnh mẫu' : 'Gắn ảnh mẫu'}</span>
-                        </button>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setEditingVentureId(null)}
-                            className="min-h-[30px] rounded-lg px-2.5 text-[10.5px] text-slate-400 hover:text-slate-200"
-                          >
-                            Đóng
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleAddItemToExistingVenture(v)}
-                            className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-sky-500/24 px-3 text-[11px] font-bold text-sky-100 ring-1 ring-sky-400/40 hover:bg-sky-500/34"
-                          >
-                            <Plus className="h-3 w-3" />
-                            <span>Lưu mẫu vào BST</span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
+                    <ShowbizVentureFashionStudio
+                      key={`${v.id}_${editingStudioTab}`}
+                      state={state}
+                      phone={phone}
+                      venture={v}
+                      mcName={mc.name || 'Wavy'}
+                      companyName={economy.companyName}
+                      accountBalanceUsd={ventureAccountBalance}
+                      storyDateLabel={getStoryClockStamp(state.memory?.storyClock).dateLabel}
+                      initialTab={editingStudioTab}
+                      hasMxhPublisher={Boolean(onPublishShowcasePost)}
+                      onChangeCoverImage={() => {
+                        pendingExistingUploadRef.current = {
+                          kind: 'venture_cover',
+                          ventureId: v.id,
+                        };
+                        existingItemImgInputRef.current?.click();
+                      }}
+                      onClose={() => setEditingVentureId(null)}
+                      onCommitItem={(payload) => handleCommitStudioItem(v, payload)}
+                      onShowBanner={onShowBanner}
+                    />
                   )}
 
                   {/* Venture Slot Action Bar */}
@@ -4356,16 +4601,38 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                         </button>
                       )}
                       {!isExited && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditingVentureId((cur) => (cur === v.id ? null : v.id))
-                          }
-                          className="inline-flex min-h-[32px] items-center gap-1 rounded-xl bg-white/[0.05] px-2.5 text-[11px] font-semibold text-slate-300 ring-1 ring-inset ring-white/[0.08] hover:bg-white/[0.1]"
-                        >
-                          <Pencil className="h-3 w-3 shrink-0 text-amber-300" />
-                          <span>Thêm mẫu/Ảnh</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isEditingThis && editingStudioTab === 'quick') {
+                                setEditingVentureId(null);
+                              } else {
+                                setEditingVentureId(v.id);
+                                setEditingStudioTab('quick');
+                              }
+                            }}
+                            className="inline-flex min-h-[32px] items-center gap-1 rounded-xl bg-white/[0.05] px-2.5 text-[11px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/25 hover:bg-sky-500/18"
+                          >
+                            <Plus className="h-3 w-3 shrink-0 text-sky-300" />
+                            <span>Thêm mẫu nhanh</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isEditingThis && editingStudioTab === 'custom') {
+                                setEditingVentureId(null);
+                              } else {
+                                setEditingVentureId(v.id);
+                                setEditingStudioTab('custom');
+                              }
+                            }}
+                            className="inline-flex min-h-[32px] items-center gap-1 rounded-xl bg-amber-500/14 px-2.5 text-[11px] font-semibold text-amber-200 ring-1 ring-inset ring-amber-400/30 hover:bg-amber-500/24"
+                          >
+                            <Wand2 className="h-3 w-3 shrink-0 text-amber-300" />
+                            <span>Tự thiết kế</span>
+                          </button>
+                        </>
                       )}
                     </div>
 

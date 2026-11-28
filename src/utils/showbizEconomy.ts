@@ -42,6 +42,15 @@ import {
   sanitizeModernShowbizContextText,
 } from './showbizPhone';
 import {
+  DEFAULT_FASHION_MAX_SLOTS,
+  DEFAULT_FASHION_MAX_UNITS_CAP,
+  getVentureCapacityInfo,
+} from './showbizFashionStudio';
+import {
+  mergePublishedFashionShopProducts,
+  resolveFashionHouseTarget,
+} from './showbizWardrobeShop';
+import {
   buildRegionMusicChartTop100,
   getShowbizRegionMeta,
   isForeignCreatorForRegion,
@@ -3812,7 +3821,11 @@ export function launchShowbizBusinessVenture(
     riskLevel?: 'low' | 'medium' | 'high';
     dropCode?: string;
     fashionLine?: ShowbizFashionProductType;
+    fashionHouseId?: string;
+    fashionHouseName?: string;
     items?: ShowbizVentureProductItem[];
+    maxProductSlots?: number;
+    maxTotalUnitsCap?: number;
     productionCostUsd?: number;
     operatingCostPerCycleUsd?: number;
     marketingCostUsd?: number;
@@ -3878,6 +3891,11 @@ export function launchShowbizBusinessVenture(
       ? `BST-${String(now).slice(-4)}`
       : undefined);
 
+  const resolvedHouse =
+    input.category === 'fashion_brand' || input.fashionHouseId || input.fashionHouseName
+      ? resolveFashionHouseTarget(economy, input.fashionHouseId, input.fashionHouseName)
+      : undefined;
+
   const venture: ShowbizBusinessVenture = {
     id: `sb_biz_${now}`,
     name,
@@ -3885,7 +3903,41 @@ export function launchShowbizBusinessVenture(
     account: input.account,
     ...(dropCode ? { dropCode } : {}),
     ...(input.fashionLine ? { fashionLine: input.fashionLine } : {}),
-    ...(cleanItems && cleanItems.length > 0 ? { items: cleanItems } : {}),
+    ...(resolvedHouse
+      ? {
+          fashionHouseId: resolvedHouse.brandId,
+          fashionHouseName: resolvedHouse.brandName,
+        }
+      : {}),
+    ...(cleanItems && cleanItems.length > 0
+      ? {
+          items: cleanItems.map((it) => ({
+            ...it,
+            ...(resolvedHouse && !it.fashionHouseId
+              ? {
+                  fashionHouseId: resolvedHouse.brandId,
+                  fashionHouseName: resolvedHouse.brandName,
+                }
+              : {}),
+          })),
+        }
+      : {}),
+    ...(input.category === 'fashion_brand' || typeof input.maxProductSlots === 'number'
+      ? {
+          maxProductSlots: Math.max(
+            cleanItems?.length || 1,
+            Math.round(input.maxProductSlots || DEFAULT_FASHION_MAX_SLOTS),
+          ),
+        }
+      : {}),
+    ...(input.category === 'fashion_brand' || typeof input.maxTotalUnitsCap === 'number'
+      ? {
+          maxTotalUnitsCap: Math.max(
+            cleanItems?.reduce((s, x) => s + x.batchQty, 0) || 100,
+            Math.round(input.maxTotalUnitsCap || DEFAULT_FASHION_MAX_UNITS_CAP),
+          ),
+        }
+      : {}),
     ...(typeof computedProdCost === 'number' && computedProdCost > 0
       ? { productionCostUsd: computedProdCost }
       : {}),
@@ -3915,7 +3967,7 @@ export function launchShowbizBusinessVenture(
     totalProfitUsd: 0,
     lastStoryImpact:
       cleanItems && cleanItems.length > 0
-        ? `Mở bán ${cleanItems.length} mẫu (${cleanItems.reduce((s, x) => s + x.batchQty, 0)} sản phẩm) · Tự động cập nhật theo thời gian truyện`
+        ? `Mở bán ${cleanItems.length} mẫu (${cleanItems.reduce((s, x) => s + x.batchQty, 0)} sản phẩm)${resolvedHouse ? ` tại ${resolvedHouse.brandName}` : ''} · Tự động cập nhật theo thời gian truyện`
         : 'Mới khởi chạy, sẵn sàng chốt dòng tiền kỳ đầu',
     createdAt: now,
     updatedAt: now,
@@ -3934,6 +3986,9 @@ export function launchShowbizBusinessVenture(
     createdAt: now,
   };
 
+  const nextVentures = [venture, ...economy.ventures].slice(0, 30);
+  const nextPublishedShop = mergePublishedFashionShopProducts(economy, nextVentures);
+
   return {
     ok: true,
     venture,
@@ -3947,7 +4002,8 @@ export function launchShowbizBusinessVenture(
         input.account === 'company'
           ? Number((economy.companyBalanceUsd - effectiveCapital).toFixed(2))
           : economy.companyBalanceUsd,
-      ventures: [venture, ...economy.ventures].slice(0, 30),
+      ventures: nextVentures,
+      publishedFashionShopProducts: nextPublishedShop,
       transactions: [tx, ...economy.transactions].slice(0, 120),
     },
   };
@@ -3963,6 +4019,8 @@ export function updateShowbizBusinessVenture(
       | 'dropCode'
       | 'fashionLine'
       | 'items'
+      | 'maxProductSlots'
+      | 'maxTotalUnitsCap'
       | 'operatingCostPerCycleUsd'
       | 'marketingCostUsd'
       | 'aiDemandScore'
@@ -3986,6 +4044,163 @@ export function updateShowbizBusinessVenture(
   return {
     ...economy,
     ventures: nextVentures,
+  };
+}
+
+export function addProductItemToShowbizVenture(
+  economy: ShowbizEconomyState,
+  ventureId: string,
+  item: ShowbizVentureProductItem,
+):
+  | {
+      ok: true;
+      nextEconomy: ShowbizEconomyState;
+      updatedVenture: ShowbizBusinessVenture;
+      addedItem: ShowbizVentureProductItem;
+      productionCostUsd: number;
+    }
+  | { ok: false; error: string } {
+  const idx = economy.ventures.findIndex((v) => v.id === ventureId);
+  if (idx < 0) return { ok: false, error: 'Không tìm thấy dự án cần thêm mẫu sản phẩm.' };
+  const venture = economy.ventures[idx];
+  if (venture.status === 'exited') {
+    return { ok: false, error: 'Dự án đã thoái vốn, không thể bổ sung thêm mẫu sản phẩm.' };
+  }
+
+  const cleanName = item.name.trim().slice(0, 90);
+  if (!cleanName) return { ok: false, error: 'Hãy nhập tên mẫu sản phẩm.' };
+
+  const unitPriceUsd = Number(Math.max(1, Number(item.unitPriceUsd) || 0).toFixed(2));
+  const unitCostUsd = Number(Math.max(0, Number(item.unitCostUsd) || 0).toFixed(2));
+  const batchQty = Math.max(1, Math.round(Number(item.batchQty) || 0));
+
+  const cap = getVentureCapacityInfo(venture);
+  if (cap.isSlotsFull) {
+    return {
+      ok: false,
+      error: `Dự án "${venture.name}" đã chạm giới hạn số mẫu (${cap.usedSlots}/${cap.maxSlots} mẫu).`,
+    };
+  }
+  if (cap.isUnitsFull || batchQty > cap.remainingUnits) {
+    return {
+      ok: false,
+      error: `Vượt giới hạn sản xuất của dự án (còn trống ${cap.remainingUnits.toLocaleString('en-US')} / ${cap.maxUnits.toLocaleString('en-US')} sp).`,
+    };
+  }
+
+  const addedProdCost = Number((unitCostUsd * batchQty).toFixed(2));
+  const accountBalance =
+    venture.account === 'company' ? economy.companyBalanceUsd : economy.personalBalanceUsd;
+  if (addedProdCost > accountBalance + 0.01) {
+    return {
+      ok: false,
+      error: `Số dư tài khoản ${venture.account === 'company' ? 'Công ty' : 'Cá nhân'} không đủ vốn sản xuất mẫu này (cần ${formatUsd(addedProdCost)}, hiện có ${formatUsd(accountBalance)}).`,
+    };
+  }
+
+  const now = Date.now();
+  const resolvedHouse = resolveFashionHouseTarget(
+    economy,
+    item.fashionHouseId || venture.fashionHouseId,
+    item.fashionHouseName || venture.fashionHouseName,
+  );
+  const cleanItem: ShowbizVentureProductItem = {
+    ...item,
+    id: item.id || `vitem_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanName,
+    unitPriceUsd,
+    unitCostUsd,
+    batchQty,
+    soldQty: Math.min(batchQty, Math.max(0, Math.round(item.soldQty || 0))),
+    fashionHouseId: resolvedHouse.brandId,
+    fashionHouseName: resolvedHouse.brandName,
+  };
+
+  const nextItems = [...(venture.items || []), cleanItem];
+  const prevProdCost =
+    typeof venture.productionCostUsd === 'number' && venture.productionCostUsd > 0
+      ? venture.productionCostUsd
+      : (venture.items || []).reduce((s, it) => s + it.unitCostUsd * it.batchQty, 0);
+  const nextProdCost = Number((prevProdCost + addedProdCost).toFixed(2));
+  const nextInvested = Number((venture.investedUsd + addedProdCost).toFixed(2));
+  const valuationLift = Number(
+    (
+      addedProdCost +
+      (cleanItem.expertReview ? Math.max(0, cleanItem.expertReview.demandBoostDelta) * 180 : 0)
+    ).toFixed(2),
+  );
+  const nextValuation = Number((venture.valuationUsd + valuationLift).toFixed(2));
+  const baseDemand = venture.aiDemandScore ?? 72;
+  const demandDelta = cleanItem.expertReview
+    ? Math.round(cleanItem.expertReview.demandBoostDelta * 0.65)
+    : 1;
+  const nextDemandScore = Math.max(32, Math.min(98, baseDemand + demandDelta));
+
+  const reviewBadge = cleanItem.expertReview
+    ? ` · Chuyên gia ${cleanItem.expertReview.overallScore}/100 (Hạng ${cleanItem.expertReview.grade})`
+    : '';
+  const originText =
+    cleanItem.origin === 'custom_design'
+      ? 'Đưa mẫu tự thiết kế ra thị trường'
+      : 'Bổ sung nhanh mẫu mới';
+
+  const updatedVenture: ShowbizBusinessVenture = {
+    ...venture,
+    items: nextItems,
+    fashionHouseId: venture.fashionHouseId || resolvedHouse.brandId,
+    fashionHouseName: venture.fashionHouseName || resolvedHouse.brandName,
+    maxProductSlots: cap.maxSlots,
+    maxTotalUnitsCap: cap.maxUnits,
+    productionCostUsd: nextProdCost,
+    investedUsd: nextInvested,
+    valuationUsd: nextValuation,
+    aiDemandScore: nextDemandScore,
+    lastStoryImpact: `${originText}: "${cleanItem.name}" (${batchQty.toLocaleString('en-US')} sp · giá ${formatUsd(unitPriceUsd)} · lên kệ ${resolvedHouse.brandName}${reviewBadge})`,
+    updatedAt: now,
+  };
+
+  const nextVentures = [...economy.ventures];
+  nextVentures[idx] = updatedVenture;
+  const nextPublishedShop = mergePublishedFashionShopProducts(economy, nextVentures);
+
+  const nextTransactions =
+    addedProdCost > 0
+      ? [
+          {
+            id: `sb_tx_biz_add_${now}_${Math.random().toString(36).slice(2, 5)}`,
+            account: venture.account,
+            type: 'business_invest' as ShowbizBankTransactionType,
+            title: `${cleanItem.origin === 'custom_design' ? 'Sản xuất mẫu tự thiết kế' : 'Bổ sung mẫu BST'}: ${cleanItem.name}`,
+            amountUsd: -addedProdCost,
+            note: `${venture.name} (${resolvedHouse.brandName}) · ${batchQty.toLocaleString('en-US')} sp × ${formatUsd(unitCostUsd)} (bán ${formatUsd(unitPriceUsd)})${reviewBadge}`.slice(
+              0,
+              140,
+            ),
+            createdAt: now,
+          },
+          ...economy.transactions,
+        ].slice(0, 120)
+      : economy.transactions;
+
+  return {
+    ok: true,
+    updatedVenture,
+    addedItem: cleanItem,
+    productionCostUsd: addedProdCost,
+    nextEconomy: {
+      ...economy,
+      personalBalanceUsd:
+        venture.account === 'personal'
+          ? Number((economy.personalBalanceUsd - addedProdCost).toFixed(2))
+          : economy.personalBalanceUsd,
+      companyBalanceUsd:
+        venture.account === 'company'
+          ? Number((economy.companyBalanceUsd - addedProdCost).toFixed(2))
+          : economy.companyBalanceUsd,
+      ventures: nextVentures,
+      publishedFashionShopProducts: nextPublishedShop,
+      transactions: nextTransactions,
+    },
   };
 }
 
@@ -4232,6 +4447,7 @@ export function settleShowbizBusinessCycle(
           ? Number((economy.companyBalanceUsd + res.netCashflowUsd).toFixed(2))
           : economy.companyBalanceUsd,
       ventures: nextVentures,
+      publishedFashionShopProducts: mergePublishedFashionShopProducts(economy, nextVentures),
       transactions: [res.tx, ...economy.transactions].slice(0, 120),
     },
   };
@@ -4324,6 +4540,7 @@ export function advanceShowbizVenturesByStoryClock(
       personalBalanceUsd: nextPersonal,
       companyBalanceUsd: nextCompany,
       ventures: nextVentures,
+      publishedFashionShopProducts: mergePublishedFashionShopProducts(economy, nextVentures),
       transactions: [...newTxs, ...economy.transactions].slice(0, 120),
     },
     settledCount,

@@ -25,6 +25,10 @@ import {
 } from './showbizEconomy';
 import { computeActiveBeefFameMultiplier } from './showbizBeefEngine';
 import { resolveMusicGenreProfile } from './showbizMusicGenres';
+import {
+  WARDROBE_SLOT_LABELS,
+  WARDROBE_SLOT_ORDER,
+} from './showbizWardrobeShop';
 import { getStoryBoundCompanionFromState } from './storage';
 
 export interface ShowbizPovMainSwitchInput {
@@ -899,6 +903,8 @@ export function buildShowbizPovContextBlock(
     (phone.posts || []).length > 0 ||
     (phone.economy?.contracts || []).some((c) => c.status === 'active' || c.status === 'completed') ||
     (phone.economy?.studioWavFiles || []).length > 0 ||
+    (phone.economy?.wardrobe || []).some((w) => w.equipped) ||
+    (phone.economy?.publishedFashionShopProducts || []).length > 0 ||
     (phone.recentPhoneToStoryEvents || []).length > 0 ||
     Object.values(phone.dmThreads || {}).some((l) => l.length > 0);
   if (!isPovSwitchTurn && rankedTargets.length === 0 && !hasDynamicPhoneData) {
@@ -980,11 +986,25 @@ export function buildShowbizPovContextBlock(
         ? ` | Bối cảnh BXH: ${mc.displayName} đang giữ Top #${act.mcTrendingRank} Trending${act.mcTrendingTitle ? ` ("${compactClip(act.mcTrendingTitle, 45)}")` : ''}`
         : '';
       const timeLabel = act.storyDateLabel ? ` | Mốc thời gian: ${act.storyDateLabel}` : '';
-      return `- [Video ID: ${act.videoId} · ${rankLabel}${mcRankLabel}${timeLabel}]\n  • Kênh / Nghệ sĩ chủ video: ${act.channelName}${act.channelHandle ? ` (${act.channelHandle})` : ''} | Tiêu đề: "${compactClip(act.videoTitle, 95)}"\n  • Bình luận chính chủ của ${act.mcName} (${act.mcHandle}): "${compactClip(act.commentText, 240)}"`;
+      const matchedVideo = (phone.trendingVideos || []).find((v) => v.id === act.videoId);
+      const liveCm = matchedVideo?.comments?.find(
+        (cm) => cm.id === act.commentId || (cm.isMc && cm.text.trim() === act.commentText.trim()),
+      );
+      const heartPart = liveCm?.artistHeartedBy
+        ? ` · ❤️ Được ${liveCm.artistHeartedBy} thả tim`
+        : '';
+      const replyPreview =
+        liveCm?.replies && liveCm.replies.length > 0
+          ? `\n  • Các phản hồi dưới bình luận (${liveCm.likes} tim, ${liveCm.replies.length} reply): ${liveCm.replies
+              .slice(0, 3)
+              .map((r) => `${r.authorName}: "${compactClip(r.text, 90)}"`)
+              .join(' | ')}`
+          : '';
+      return `- [Video ID: ${act.videoId} · ${rankLabel}${mcRankLabel}${timeLabel}]\n  • Kênh / Nghệ sĩ chủ video: ${act.channelName}${act.channelHandle ? ` (${act.channelHandle})` : ''} | Tiêu đề: "${compactClip(act.videoTitle, 95)}"\n  • Bình luận chính chủ của ${act.mcName} (${act.mcHandle})${heartPart}: "${compactClip(act.commentText, 240)}"${replyPreview}`;
     });
 
     prioritySections.push(
-      `[BÌNH LUẬN YOUTUBE CHÍNH CHỦ CỦA MAIN (${mc.displayName} ${mc.handle}) — ĐỒNG BỘ VÀO TRUYỆN & CẮT CẢNH NPC]\n${ytCommentLines.join('\n')}\n→ QUY TẮC BẮT BUỘC KHI CẮT CẢNH / NHẮC TỚI YOUTUBE: Khi cắt cảnh sang nghệ sĩ chủ video ở trên HOẶC các thành viên/nhóm nhạc liên quan (ví dụ Lisa ↔ BLACKPINK / Jennie / Rosé / Jisoo / LLOUD, hoặc thành viên cùng nhóm/công ty) đang lướt YouTube, xem MV, kiểm tra BXH Trending hay đọc mục bình luận — hoặc khi người chơi nhắc/gợi ý tới bình luận — các NPC PHẢI nhìn thấy tài khoản ${mc.displayName} (${mc.handle}), nhận ra và phản hồi TRỰC TIẾP đúng nội dung & sắc thái bình luận nguyên văn ở trên (khen ngợi, trêu đùa, tôn trọng, cà khịa...) chứ TUYỆT ĐỐI KHÔNG bỏ qua để chỉ phân tích lời bài hát hay nhắc suông vị trí Top 1 / Top 2 trên BXH.`,
+      `[BÌNH LUẬN YOUTUBE CHÍNH CHỦ CỦA MAIN (${mc.displayName} ${mc.handle}) — ĐỒNG BỘ HAI CHIỀU VÀO TRUYỆN & CẮT CẢNH NPC]\n${ytCommentLines.join('\n')}\n→ QUY TẮC BẮT BUỘC KHI CẮT CẢNH / NHẮC TỚI YOUTUBE: Khi cắt cảnh sang nghệ sĩ chủ video ở trên HOẶC các thành viên/nhóm nhạc liên quan (ví dụ Lisa ↔ BLACKPINK / Jennie / Rosé / Jisoo / LLOUD, hoặc thành viên cùng nhóm/công ty) đang lướt YouTube, xem MV, kiểm tra BXH Trending hay đọc mục bình luận — hoặc khi người chơi nhắc/gợi ý tới bình luận — các NPC PHẢI nhìn thấy tài khoản ${mc.displayName} (${mc.handle}), nhận ra và phản hồi TRỰC TIẾP đúng nội dung & sắc thái bình luận nguyên văn ở trên (khen ngợi, trêu đùa, tôn trọng, cà khịa...) chứ TUYỆT ĐỐI KHÔNG bỏ qua để chỉ phân tích lời bài hát hay nhắc suông vị trí Top 1 / Top 2 trên BXH.`,
     );
   }
 
@@ -1093,22 +1113,66 @@ export function buildShowbizPovContextBlock(
       const snap = computeVentureFinancialSnapshot(v);
       const codeTag = v.dropCode ? `[${v.dropCode}] ` : '';
       const lineTag = v.fashionLine ? ` · ${SHOWBIZ_FASHION_LINE_LABELS[v.fashionLine]}` : '';
+      const houseTag = v.fashionHouseName ? ` · Nhà mốt phân phối: ${v.fashionHouseName}` : '';
       const coverVis = formatVisualImageMetaSummary(v.imageMeta);
-      const itemLines = (v.items || []).slice(0, 5).map((it) => {
+      const capTag =
+        v.maxProductSlots || v.maxTotalUnitsCap
+          ? ` · Giới hạn dự án: ${(v.items || []).length}/${v.maxProductSlots || 8} mẫu, ${snap.totalBatchQty}/${v.maxTotalUnitsCap || 3000} sp`
+          : '';
+      const itemLines = (v.items || []).slice(0, 8).map((it) => {
         const itVis = formatVisualImageMetaSummary(it.imageMeta);
-        return `    · ${it.name}${it.subStyle ? ` (${it.subStyle})` : ''}: ${formatUsd(it.unitPriceUsd)}/sp · đã bán ${it.soldQty}/${it.batchQty}${itVis ? ` · Thiết kế: ${compactClip(itVis, 160)}` : ''}`;
+        const originLabel = it.origin === 'custom_design' ? '[Tự thiết kế] ' : '';
+        const itemHouseTag =
+          it.fashionHouseName && it.fashionHouseName !== v.fashionHouseName
+            ? ` [Shop: ${it.fashionHouseName}]`
+            : '';
+        const designBits = [
+          it.material ? `Chất liệu: ${it.material}` : '',
+          it.colorPattern ? `Màu: ${it.colorPattern}` : '',
+          it.styleVibe ? `Vibe: ${it.styleVibe}` : '',
+        ]
+          .filter(Boolean)
+          .join(' / ');
+        const reviewTag = it.expertReview
+          ? ` · Chuyên gia thẩm định ${it.expertReview.overallScore}/100 (Hạng ${it.expertReview.grade}: ${it.expertReview.verdictLabel})`
+          : '';
+        const conceptTag = it.conceptNote ? ` · Ý tưởng: ${compactClip(it.conceptNote, 110)}` : '';
+        return `    · ${originLabel}${it.name}${it.subStyle ? ` (${it.subStyle})` : ''}${itemHouseTag}: ${formatUsd(it.unitPriceUsd)}/sp (vốn ${formatUsd(it.unitCostUsd)}) · đã bán ${it.soldQty}/${it.batchQty}${designBits ? ` · ${compactClip(designBits, 150)}` : ''}${itVis && !designBits ? ` · Thiết kế: ${compactClip(itVis, 150)}` : ''}${reviewTag}${conceptTag}`;
       });
       const finSummary = snap.hasItems
-        ? `Tiến độ bán ${snap.totalSoldQty}/${snap.totalBatchQty} sp (${snap.sellThroughPct}%) · Doanh thu ${formatUsd(snap.actualGrossRevenueUsd)} / dự kiến ${formatUsd(snap.projectedGrossRevenueUsd)} · Lãi ròng ${formatUsd(snap.netProfitUsd, { signed: true })}`
-        : `Vốn ${formatUsd(v.investedUsd)} · Định giá ${formatUsd(v.valuationUsd)} · Lãi lũy kế ${formatUsd(v.totalProfitUsd, { signed: true })}`;
+        ? `Tiến độ bán ${snap.totalSoldQty}/${snap.totalBatchQty} sp (${snap.sellThroughPct}%) · Doanh thu ${formatUsd(snap.actualGrossRevenueUsd)} / dự kiến ${formatUsd(snap.projectedGrossRevenueUsd)} · Lãi ròng ${formatUsd(snap.netProfitUsd, { signed: true })}${capTag}`
+        : `Vốn ${formatUsd(v.investedUsd)} · Định giá ${formatUsd(v.valuationUsd)} · Lãi lũy kế ${formatUsd(v.totalProfitUsd, { signed: true })}${capTag}`;
       return [
-        `- ${codeTag}${v.name}${lineTag} (${finSummary})${coverVis ? ` | Hình ảnh BST: ${compactClip(coverVis, 160)}` : ''}`,
+        `- ${codeTag}${v.name}${lineTag}${houseTag} (${finSummary})${coverVis ? ` | Hình ảnh BST: ${compactClip(coverVis, 160)}` : ''}`,
         ...itemLines,
       ].join('\n');
     });
     sections.push(
-      `Dự án Công ty & Bộ Sưu Tập Thời trang (BST) đang vận hành của ${mc.displayName} (NPC & truyền thông nhận diện đúng tên mẫu, chất liệu, phối màu, giá bán & sức tiêu thụ):\n${ventureLines.join('\n')}`,
+      `Dự án Công ty & Bộ Sưu Tập Thời trang (BST) đang vận hành của ${mc.displayName} (đã niêm yết trên Shop nhà mốt tương ứng — NPC & truyền thông nhận diện đúng tên mẫu, nhà mốt, chất liệu, phối màu, đánh giá chuyên gia, giá bán & sức tiêu thụ):\n${ventureLines.join('\n')}`,
     );
+  }
+
+  // C4b. Main's Equipped 7-Slot Wardrobe / Outfit Loadout (Tủ đồ & Trang bị trên người Main)
+  const equippedWardrobe = (phone.economy?.wardrobe || []).filter((w) => w.equipped);
+  if (equippedWardrobe.length > 0) {
+    const slotLines: string[] = [];
+    for (const slot of WARDROBE_SLOT_ORDER) {
+      const slotItems = equippedWardrobe.filter((w) => w.slot === slot);
+      if (slotItems.length === 0) continue;
+      const formatted = slotItems
+        .map((it) => {
+          const ownTag = it.source === 'mc_venture_release' ? ' [Thiết kế riêng của Main]' : '';
+          const details = [it.colorPattern, it.material].filter(Boolean).join(', ');
+          return `${it.brandName} ${it.name}${ownTag}${details ? ` (${compactClip(details, 80)})` : ''}`;
+        })
+        .join(' + ');
+      slotLines.push(`- ${WARDROBE_SLOT_LABELS[slot]}: ${formatted}`);
+    }
+    if (slotLines.length > 0) {
+      prioritySections.push(
+        `[TRANG PHỤC & TRANG BỊ HIỆN TẠI TRÊN NGƯỜI ${mc.displayName.toUpperCase()} (${equippedWardrobe.length} món đang mặc/đeo)]\n${slotLines.join('\n')}\n→ Khi miêu tả ngoại hình, xuất hiện sự kiện, gặp gỡ NPC hoặc paparazzi chụp ảnh, ưu tiên bám đúng outfit/giày/kính/dây chuyền/đồng hồ/trang sức/phụ kiện ở trên (trừ khi cảnh truyện chủ động thay đồ).`,
+      );
+    }
   }
 
   // C5. Owned Ultra-Luxury & International Real Estate Portfolio (LA, Hàn Quốc, Nhật Bản, Trung Quốc, Châu Âu...)

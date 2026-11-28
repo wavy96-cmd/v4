@@ -519,6 +519,25 @@ export type ShowbizFashionProductType =
   | 'accessories'
   | 'custom';
 
+export interface ShowbizFashionExpertMemberNote {
+  role: string;
+  expertName: string;
+  score: number;
+  comment: string;
+}
+
+export interface ShowbizFashionExpertReview {
+  overallScore: number;
+  grade: 'S' | 'A' | 'B' | 'C' | 'D';
+  verdictLabel: string;
+  summary: string;
+  panelNotes: ShowbizFashionExpertMemberNote[];
+  risks: string[];
+  suggestions: string[];
+  demandBoostDelta: number;
+  reviewedAt: number;
+}
+
 export interface ShowbizVentureProductItem {
   id: string;
   name: string;
@@ -532,6 +551,23 @@ export interface ShowbizVentureProductItem {
   imageData?: string;
   thumbData?: string;
   imageMeta?: ShowbizVisualImageMeta;
+  /** Nguồn tạo mẫu: mẫu có sẵn thêm nhanh hay Wavy tự thiết kế */
+  origin?: 'quick_catalog' | 'custom_design' | 'manual';
+  /** Chất liệu vải / bề mặt */
+  material?: string;
+  /** Phong cách / vibe thiết kế */
+  styleVibe?: string;
+  /** Bảng màu / họa tiết */
+  colorPattern?: string;
+  /** Mô tả ý tưởng / câu chuyện thiết kế */
+  conceptNote?: string;
+  /** Kết quả đánh giá từ hội đồng chuyên gia trước khi đưa ra thị trường */
+  expertReview?: ShowbizFashionExpertReview;
+  /** Ngày trong truyện lúc mở bán mẫu */
+  releasedStoryDate?: string;
+  /** Nhà mốt / Thương hiệu được gán khi đưa sản phẩm ra thị trường */
+  fashionHouseId?: string;
+  fashionHouseName?: string;
 }
 
 export interface ShowbizBusinessVenture {
@@ -543,8 +579,15 @@ export interface ShowbizBusinessVenture {
   dropCode?: string;
   /** Dòng sản phẩm chính nếu là Thời trang / BST */
   fashionLine?: ShowbizFashionProductType;
+  /** Nhà mốt / thương hiệu liên kết cho dự án thời trang */
+  fashionHouseId?: string;
+  fashionHouseName?: string;
   /** Danh sách các mẫu sản phẩm cụ thể trong dự án / BST (giày, áo, quần, phụ kiện...) */
   items?: ShowbizVentureProductItem[];
+  /** Giới hạn số lượng mẫu tối đa (SKU cap) mỗi dự án */
+  maxProductSlots?: number;
+  /** Giới hạn tổng số lượng sản xuất tối đa (edition cap) mỗi dự án */
+  maxTotalUnitsCap?: number;
   /** Tổng chi phí sản xuất / nhập lô ban đầu */
   productionCostUsd?: number;
   /** Chi phí vận hành định kỳ (kho bãi, nhân sự, quảng bá) mỗi kỳ/ngày chốt */
@@ -888,6 +931,10 @@ export interface ShowbizEconomyState {
   managerProfile?: ShowbizManagerProfile;
   /** Danh sách lời mời, đàm phán, hợp đồng đang hiệu lực và lịch sử hợp đồng */
   contracts?: ShowbizContractItem[];
+  /** Tủ đồ & trang bị thời trang, phụ kiện, đồng hồ, trang sức của Main */
+  wardrobe?: ShowbizWardrobeItem[];
+  /** Danh sách sản phẩm thời trang Main đã phát hành được gán tự động vào cửa hàng nhà mốt */
+  publishedFashionShopProducts?: ShowbizPublishedShopProduct[];
   /** Tổng số tiền giải ngân hợp đồng tích lũy (bảo toàn khi migrate save cũ) */
   totalDisbursedUsd?: number;
   /** Thư mời Sự kiện & Lễ hội lớn theo đúng lịch thực tế (Met Gala, Fashion Week, Coachella, Grammy...) */
@@ -973,6 +1020,79 @@ export type ShowbizFanCommentTone =
   | 'critic'
   | 'npc';
 
+export type ShowbizWardrobeSlot =
+  | 'clothing'
+  | 'footwear'
+  | 'eyewear'
+  | 'necklace'
+  | 'watch'
+  | 'jewelry'
+  | 'accessory';
+
+export interface ShowbizWardrobeItem {
+  id: string;
+  name: string;
+  brandId: string;
+  brandName: string;
+  slot: ShowbizWardrobeSlot;
+  categoryLabel: string;
+  styleVibe?: string;
+  material?: string;
+  colorPattern?: string;
+  editionLabel?: string;
+  priceUsd: number;
+  equipped: boolean;
+  imageUrl?: string;
+  notes?: string;
+  source: 'fashion_shop' | 'mc_venture_release' | 'custom_wardrobe';
+  ventureId?: string;
+  ventureItemId?: string;
+  acquiredAt: number;
+}
+
+export interface ShowbizPublishedShopProduct {
+  id: string;
+  ventureId: string;
+  ventureName: string;
+  ventureItemId: string;
+  brandId: string;
+  brandName: string;
+  name: string;
+  slot: ShowbizWardrobeSlot;
+  productType: ShowbizFashionProductType;
+  categoryLabel: string;
+  subStyle?: string;
+  material?: string;
+  colorPattern?: string;
+  styleVibe?: string;
+  conceptNote?: string;
+  priceUsd: number;
+  unitCostUsd: number;
+  batchQty: number;
+  soldQty: number;
+  imageUrl?: string;
+  expertScore?: number;
+  expertGrade?: 'S' | 'A' | 'B' | 'C' | 'D';
+  publishedAt: number;
+}
+
+export interface ShowbizMusicCommentReply {
+  id: string;
+  authorName: string;
+  authorHandle: string;
+  tone: ShowbizFanCommentTone;
+  badgeLabel?: string;
+  text: string;
+  likes: number;
+  likedByMc?: boolean;
+  verified?: boolean;
+  isArtistOwner?: boolean;
+  isStorySynced?: boolean;
+  isMc?: boolean;
+  createdAt: number;
+  storyTimeLabel?: string;
+}
+
 export interface ShowbizMusicComment {
   id: string;
   authorName: string;
@@ -985,6 +1105,8 @@ export interface ShowbizMusicComment {
   createdAt: number;
   storyTimeLabel?: string;
   isMc?: boolean;
+  artistHeartedBy?: string;
+  replies?: ShowbizMusicCommentReply[];
 }
 
 export type ShowbizMusicReleaseType = 'single' | 'mv' | 'demo' | 'live' | 'ep';

@@ -27,6 +27,7 @@ import {
 import {
   formatCompactMediaCount,
   mergePreservedMcCommentsIntoTrendingVideos,
+  syncAllTrendingYoutubeCommentsFromStory,
   syncYoutubeSubLeaderboard,
 } from './showbizMediaEngine';
 import { getShowbizMcProfile } from './showbizPhone';
@@ -1159,8 +1160,20 @@ export function syncShowbizEcosystemFull(
     ...(newArticles.length > 0 ? { lastNewsUpdatedAt: now } : {}),
   };
 
+  const ytReplySync = syncAllTrendingYoutubeCommentsFromStory(state, intermediatePhone);
+  const phoneWithYtReplies: ShowbizPhoneState =
+    ytReplySync.syncedRepliesCount > 0
+      ? {
+          ...intermediatePhone,
+          ...(ytReplySync.trendingVideos ? { trendingVideos: ytReplySync.trendingVideos } : {}),
+          ...(ytReplySync.youtubeMcCommentsByVideoKey
+            ? { youtubeMcCommentsByVideoKey: ytReplySync.youtubeMcCommentsByVideoKey }
+            : {}),
+        }
+      : intermediatePhone;
+
   // Cập nhật lại YouTube Sub Leaderboard & Spotify Charts với dữ liệu mới nhất
-  const ytSynced = syncYoutubeSubLeaderboard(state, intermediatePhone, {
+  const ytSynced = syncYoutubeSubLeaderboard(state, phoneWithYtReplies, {
     forceRebuildRegion: false,
   });
   const spCharts = buildRegionSpotifyCharts(state, {
@@ -1763,6 +1776,19 @@ export function syncShowbizPhoneWithStoryClockAndState(
     ...(currentLocation ? { lastSyncedStoryLocation: currentLocation } : {}),
     stateRevision: (phone.stateRevision || 0) + 1,
   };
+
+  const clockYtReplySync = syncAllTrendingYoutubeCommentsFromStory(state, nextPhone);
+  if (clockYtReplySync.syncedRepliesCount > 0) {
+    nextPhone = {
+      ...nextPhone,
+      ...(clockYtReplySync.trendingVideos
+        ? { trendingVideos: clockYtReplySync.trendingVideos }
+        : {}),
+      ...(clockYtReplySync.youtubeMcCommentsByVideoKey
+        ? { youtubeMcCommentsByVideoKey: clockYtReplySync.youtubeMcCommentsByVideoKey }
+        : {}),
+    };
+  }
 
   if (hasPendingThreadsOnClock || dayRolledOver) {
     const threadsRes = processPendingRapidLikesIntoThreads(

@@ -23,7 +23,6 @@ import {
   Globe,
   Headphones,
   Heart,
-  Home,
   Image,
   ImagePlus,
   Inbox,
@@ -6639,59 +6638,71 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         }}
       />
 
-      {/* iPhone Titanium Chassis (Scoped exclusively to Điện thoại Showbiz) */}
-      <div className="ios-phone-chassis relative mx-auto w-full rounded-[30px] p-[5px] sm:rounded-[38px] sm:p-[7px] md:p-[8px]">
-        {/* Decorative Side Hardware Buttons (wide screens only so narrow phones never clip horizontally) */}
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute -left-[2.5px] top-20 hidden h-6 w-[2.5px] rounded-l-sm bg-slate-400/55 md:block"
-        />
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute -left-[2.5px] top-30 hidden h-11 w-[2.5px] rounded-l-sm bg-slate-400/55 md:block"
-        />
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute -left-[2.5px] top-44 hidden h-11 w-[2.5px] rounded-l-sm bg-slate-400/55 md:block"
-        />
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute -right-[2.5px] top-32 hidden h-16 w-[2.5px] rounded-r-sm bg-slate-400/55 md:block"
-        />
+      {/* Seamless Full-Bleed Điện thoại Showbiz Container (zero clipped black top/bottom frames) */}
+      <div className="ios-phone-chassis relative mx-auto w-full">
+        {/* Inner iOS OLED Screen (Viewport-bounded height with seamless edge-to-edge surface & smooth internal scroll) */}
+        <div className="ios-phone-screen relative flex flex-col overflow-hidden rounded-[22px] sm:rounded-[28px]">
+          {activeTab === 'home' && (
+            <div
+              aria-hidden="true"
+              className="ios-wallpaper-layer pointer-events-none absolute inset-0 z-0"
+              style={{
+                background: resolvedWallpaper.theme.backgroundStyle,
+              }}
+            >
+              {resolvedWallpaper.mode === 'custom' &&
+                resolvedCustomWallpaperUrl && (
+                  <img
+                    src={resolvedCustomWallpaperUrl}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover object-[50%_20%]"
+                  />
+                )}
+              <div
+                className="absolute inset-0"
+                style={{
+                  background:
+                    resolvedWallpaper.mode === 'custom' &&
+                    resolvedCustomWallpaperUrl
+                      ? 'linear-gradient(180deg, rgba(6,10,20,0.34) 0%, rgba(6,10,20,0.48) 56%, rgba(5,9,18,0.72) 100%)'
+                      : 'linear-gradient(180deg, rgba(6,10,20,0.08) 0%, rgba(6,10,20,0.2) 64%, rgba(5,9,18,0.48) 100%)',
+                }}
+              />
+            </div>
+          )}
 
-        {/* Inner iOS OLED Screen (Viewport-bounded height with smooth internal scroll) */}
-        <div className="ios-phone-screen flex flex-col overflow-hidden rounded-[25px] sm:rounded-[31px]">
-          {/* Compact iOS Status Bar + Dynamic Island */}
+          {/* Slim Transparent iOS Status Bar + Subtle Dynamic Island */}
           <div
             aria-label="Thanh trạng thái iPhone"
-            className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-white/[0.06] bg-[#060911] px-3.5 py-2 select-none sm:px-5"
+            className="relative z-20 grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 bg-transparent px-4 pt-2 pb-1 select-none sm:px-5"
           >
             {/* Left: Live Story Clock & Short Date */}
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="text-[12px] font-bold tracking-tight text-slate-100 tabular-nums">
+              <span className="text-[11.5px] font-semibold tracking-tight text-slate-100/95 tabular-nums">
                 {iosClockText}
               </span>
               {iosDateShortLabel ? (
-                <span className="truncate text-[10px] font-medium text-sky-300/90 tabular-nums">
+                <span className="truncate text-[9.5px] font-medium text-sky-200/80 tabular-nums">
                   {iosDateShortLabel}
                 </span>
               ) : (
-                <span className="hidden truncate text-[10px] font-medium text-slate-400 sm:inline">
-                  Showbiz iOS
+                <span className="hidden truncate text-[9.5px] font-medium text-slate-400/80 sm:inline">
+                  Showbiz
                 </span>
               )}
             </div>
 
-            {/* Center: Dynamic Island */}
+            {/* Center: Slim Dynamic Island */}
             <div
               aria-hidden="true"
-              className="ios-dynamic-island flex h-[20px] w-[78px] shrink-0 items-center justify-end rounded-full px-2 sm:h-[22px] sm:w-[100px]"
+              className="ios-dynamic-island flex h-[17px] w-[66px] shrink-0 items-center justify-end rounded-full px-1.5 sm:h-[19px] sm:w-[84px] sm:px-2"
             >
-              <span className="h-2 w-2 rounded-full bg-[#0d1c33] ring-1 ring-inset ring-sky-400/30" />
+              <span className="h-1.5 w-1.5 rounded-full bg-[#0f223d]/90 ring-1 ring-inset ring-sky-400/25" />
             </div>
 
             {/* Right: Cellular Signal + 5G + Wi-Fi + Battery */}
-            <div className="flex shrink-0 items-center justify-end gap-1.5 text-slate-200">
+            <div className="flex shrink-0 items-center justify-end gap-1.5 text-slate-200/90">
               {/* 4-bar cellular signal */}
               <svg
                 viewBox="0 0 16 12"
@@ -6704,25 +6715,25 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                 <rect x="8.5" y="3.4" width="2.4" height="8.1" rx="0.7" fill="currentColor" />
                 <rect x="12.5" y="1" width="2.4" height="10.5" rx="0.7" fill="currentColor" />
               </svg>
-              <span className="hidden text-[10px] font-semibold tracking-tight text-slate-300 sm:inline">
+              <span className="hidden text-[9.5px] font-semibold tracking-tight text-slate-300/85 sm:inline">
                 5G
               </span>
-              <Wifi className="h-3 w-3 shrink-0 text-slate-200" aria-hidden="true" />
+              <Wifi className="h-3 w-3 shrink-0 text-slate-200/90" aria-hidden="true" />
               {/* Slim iOS Battery */}
               <div className="flex items-center gap-0.5" aria-hidden="true">
-                <div className="relative flex h-[11px] w-[20px] items-center rounded-[3px] border border-slate-300/70 p-[1.5px]">
-                  <div className="h-full w-[82%] rounded-[1.5px] bg-emerald-400" />
+                <div className="relative flex h-[10px] w-[19px] items-center rounded-[3px] border border-slate-300/60 p-[1.5px]">
+                  <div className="h-full w-[82%] rounded-[1.5px] bg-emerald-400/90" />
                 </div>
-                <div className="h-[4.5px] w-[1.5px] rounded-r-xs bg-slate-300/70" />
+                <div className="h-[4px] w-[1.5px] rounded-r-xs bg-slate-300/60" />
               </div>
             </div>
           </div>
 
           {/* Main iPhone Screen Workspace — single clean flex-1 min-h-0 overflow-y-auto scroll container */}
-          <div className="relative flex min-h-0 flex-1 flex-col">
+          <div className="relative z-10 flex min-h-0 flex-1 flex-col">
             {/* Compact Non-Blocking Contract Offer Toast inside iPhone Screen */}
             {contractToast && activeTab !== 'contracts' && (
-              <div className="ark-toast-enter pointer-events-none absolute inset-x-2.5 top-2.5 z-30 flex justify-center">
+              <div className="ark-toast-enter pointer-events-none absolute inset-x-2.5 top-2 z-30 flex justify-center">
                 <div className="pointer-events-auto flex w-full max-w-[360px] items-center gap-2.5 rounded-2xl border border-amber-400/40 bg-[#0d1527]/96 px-3 py-2 shadow-lg">
                   <button
                     type="button"
@@ -6763,39 +6774,9 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
               </div>
             )}
 
-            {activeTab === 'home' && (
-              <div
-                aria-hidden="true"
-                className="ios-wallpaper-layer pointer-events-none absolute inset-0 z-0"
-                style={{
-                  background: resolvedWallpaper.theme.backgroundStyle,
-                }}
-              >
-                {resolvedWallpaper.mode === 'custom' &&
-                  resolvedCustomWallpaperUrl && (
-                    <img
-                      src={resolvedCustomWallpaperUrl}
-                      alt=""
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover object-[50%_20%]"
-                    />
-                  )}
-                <div
-                  className="absolute inset-0"
-                  style={{
-                    background:
-                      resolvedWallpaper.mode === 'custom' &&
-                      resolvedCustomWallpaperUrl
-                        ? 'linear-gradient(180deg, rgba(6,10,20,0.48) 0%, rgba(6,10,20,0.58) 58%, rgba(5,9,18,0.82) 100%)'
-                        : 'linear-gradient(180deg, rgba(6,10,20,0.16) 0%, rgba(6,10,20,0.28) 65%, rgba(5,9,18,0.68) 100%)',
-                  }}
-                />
-              </div>
-            )}
-
             <div
               ref={phoneScrollRef}
-              className="ios-phone-scroll relative z-10 min-h-0 flex-1 overflow-y-auto space-y-2.5 p-2.5 sm:space-y-3 sm:p-3"
+              className="ios-phone-scroll relative z-10 min-h-0 flex-1 overflow-y-auto space-y-2.5 px-2.5 pt-1 pb-4 sm:space-y-3 sm:px-3 sm:pt-1.5 sm:pb-5"
             >
       {/* Top Bar: Active Main Phone Owner + Modern Showbiz scope + AI Config summary + Sync / Junk / Auto-memory / Wallpaper / AI Settings */}
       <div
@@ -10149,68 +10130,6 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
           onShowBanner={onShowBanner}
         />
       )}
-            </div>
-          </div>
-
-          {/* Slim Interactive iOS Bottom Toolbar (Home & Sửa lỗi Showbiz aligned cleanly inside frame) */}
-          <div className="flex w-full shrink-0 items-center justify-between gap-2 border-t border-white/[0.05] bg-[#060911] px-3 pb-2 pt-1.5">
-            <div className="flex shrink-0 items-center">
-              <button
-                type="button"
-                onClick={() => setActiveTab('home')}
-                aria-label="Quay về Màn hình chính iPhone"
-                title="Quay về Màn hình chính"
-                className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold ring-1 ring-inset transition-transform duration-75 active:scale-95 whitespace-nowrap ${
-                  activeTab === 'home'
-                    ? 'bg-sky-500/18 text-sky-200 ring-sky-400/35'
-                    : 'bg-white/[0.06] text-slate-200 ring-white/[0.1] hover:bg-white/[0.12] hover:text-sky-200'
-                }`}
-              >
-                <Home className="h-3.5 w-3.5 shrink-0" />
-                <span>Home</span>
-              </button>
-            </div>
-
-            <div className="hidden shrink-0 items-center justify-center sm:flex">
-              {activeTab !== 'home' ? (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('home')}
-                  aria-label="Quay về Màn hình chính iPhone"
-                  title="Quay về Màn hình chính"
-                  className="group flex min-h-[26px] items-center justify-center rounded-full px-2 py-1 transition-transform duration-75 hover:bg-white/[0.06] active:scale-95"
-                >
-                  <span className="ios-home-indicator h-[4px] w-[104px] rounded-full transition-colors group-hover:bg-sky-200/80" />
-                </button>
-              ) : (
-                <div
-                  aria-hidden="true"
-                  className="flex min-h-[20px] items-center justify-center"
-                >
-                  <span className="ios-home-indicator h-[4px] w-[112px] rounded-full" />
-                </div>
-              )}
-            </div>
-
-            <div className="flex shrink-0 items-center justify-end">
-              <button
-                type="button"
-                onClick={() => setFixAssistantOpen(true)}
-                title="Mở Trợ lý sửa lỗi & chat làm sạch dữ liệu Showbiz Phone (không gián đoạn mạch truyện)"
-                className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold ring-1 ring-inset transition-transform duration-75 active:scale-95 whitespace-nowrap sm:gap-1.5 ${
-                  diagnosticIssueCount > 0
-                    ? 'bg-amber-500/22 text-amber-100 ring-amber-400/45 hover:bg-amber-500/32'
-                    : 'bg-white/[0.06] text-slate-200 ring-white/[0.1] hover:bg-white/[0.12] hover:text-white'
-                }`}
-              >
-                <Wrench className="h-3 w-3 shrink-0 text-amber-300" />
-                <span>Sửa lỗi Showbiz</span>
-                {diagnosticIssueCount > 0 && (
-                  <span className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-amber-400 px-1 text-[9.5px] font-extrabold text-slate-950 tabular-nums">
-                    {diagnosticIssueCount}
-                  </span>
-                )}
-              </button>
             </div>
           </div>
         </div>

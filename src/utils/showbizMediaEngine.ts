@@ -4,6 +4,7 @@ import type {
   ShowbizCreatorStats,
   ShowbizFanCommentTone,
   ShowbizMusicComment,
+  ShowbizMusicCommentReply,
   ShowbizMusicRelease,
   ShowbizMusicReleaseType,
   ShowbizNewsArticle,
@@ -3379,22 +3380,77 @@ export function makeYoutubeVideoCommentKey(
   return `id::${video.id}`;
 }
 
+function mergeCommentReplies(
+  a?: ShowbizMusicCommentReply[],
+  b?: ShowbizMusicCommentReply[],
+  maxReplies = 18,
+): ShowbizMusicCommentReply[] {
+  const combined = [...(a || []), ...(b || [])];
+  if (combined.length === 0) return [];
+  const byKey = new Map<string, ShowbizMusicCommentReply>();
+  for (const r of combined) {
+    if (!r || !r.text?.trim()) continue;
+    const normText = r.text.trim().toLowerCase().slice(0, 80);
+    const key = r.id?.startsWith('sb_yt_rep_story_')
+      ? `story::${normalizeCharacterKey(r.authorName)}::${normText}`
+      : `${normalizeCharacterKey(r.authorHandle || r.authorName)}::${normText}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, r);
+    } else {
+      byKey.set(key, {
+        ...prev,
+        ...r,
+        likes: Math.max(prev.likes || 0, r.likes || 0),
+        likedByMc: Boolean(prev.likedByMc || r.likedByMc),
+        isArtistOwner: Boolean(prev.isArtistOwner || r.isArtistOwner),
+        isStorySynced: Boolean(prev.isStorySynced || r.isStorySynced),
+        verified: Boolean(prev.verified || r.verified),
+      });
+    }
+  }
+  const list = Array.from(byKey.values());
+  // Prioritize artist/story-synced replies first, then chronological / popularity
+  list.sort((x, y) => {
+    const scoreX = (x.isArtistOwner ? 4 : 0) + (x.isStorySynced ? 2 : 0) + (x.isMc ? 1 : 0);
+    const scoreY = (y.isArtistOwner ? 4 : 0) + (y.isStorySynced ? 2 : 0) + (y.isMc ? 1 : 0);
+    if (scoreX !== scoreY) return scoreY - scoreX;
+    return (x.createdAt || 0) - (y.createdAt || 0);
+  });
+  return list.slice(0, maxReplies);
+}
+
 function dedupeMusicCommentsKeepingMcFirst(
   mcComments: ShowbizMusicComment[],
   audienceComments: ShowbizMusicComment[],
   maxTotal = 45,
 ): ShowbizMusicComment[] {
-  const seen = new Set<string>();
-  const pinnedMc: ShowbizMusicComment[] = [];
+  const mcMap = new Map<string, ShowbizMusicComment>();
   for (const cm of mcComments) {
     if (!cm || !cm.text?.trim()) continue;
     const dedupeKey = cm.id || `mc::${cm.text.trim().toLowerCase()}`;
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-    pinnedMc.push({ ...cm, isMc: true });
+    const prev = mcMap.get(dedupeKey);
+    if (!prev) {
+      mcMap.set(dedupeKey, { ...cm, isMc: true });
+    } else {
+      const mergedReplies = mergeCommentReplies(prev.replies, cm.replies);
+      mcMap.set(dedupeKey, {
+        ...prev,
+        ...cm,
+        isMc: true,
+        likes: Math.max(prev.likes || 0, cm.likes || 0),
+        likedByMc: Boolean(prev.likedByMc || cm.likedByMc),
+        ...(prev.artistHeartedBy || cm.artistHeartedBy
+          ? { artistHeartedBy: cm.artistHeartedBy || prev.artistHeartedBy }
+          : {}),
+        ...(mergedReplies.length > 0 ? { replies: mergedReplies } : {}),
+      });
+    }
   }
+  const pinnedMc = Array.from(mcMap.values());
   pinnedMc.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
+  const seen = new Set<string>(pinnedMc.map((c) => c.id || `mc::${c.text.trim().toLowerCase()}`));
   const others: ShowbizMusicComment[] = [];
   for (const cm of audienceComments) {
     if (!cm || !cm.text?.trim() || cm.isMc) continue;
@@ -3684,8 +3740,428 @@ export function generateTrendingVideoComments(
   return results;
 }
 
+const YOUTUBE_ARTIST_GROUP_ALIASES: Array<{
+  keys: string[];
+  members: Array<{ name: string; handle: string; badge: string }>;
+}> = [
+  {
+    keys: ['lisa', 'lalisa', 'lloud', 'blackpink', 'jennie', 'rose', 'rosé', 'jisoo'],
+    members: [
+      { name: 'LISA', handle: '@lalalalisa_m', badge: 'Nghệ sĩ · Chủ kênh' },
+      { name: 'BLACKPINK', handle: '@BLACKPINK', badge: 'Official Channel' },
+      { name: 'JENNIE', handle: '@jennierubyjane', badge: 'BLACKPINK' },
+      { name: 'ROSÉ', handle: '@roses_are_rosie', badge: 'BLACKPINK' },
+      { name: 'JISOO', handle: '@sooyaaa__', badge: 'BLACKPINK' },
+    ],
+  },
+  {
+    keys: ['bts', 'jungkook', 'jimin', 'taehyung', 'suga', 'rm', 'jin', 'jhope', 'hybe'],
+    members: [
+      { name: 'Jung Kook', handle: '@jungkook', badge: 'BTS · Nghệ sĩ' },
+      { name: 'BTS', handle: '@BTS', badge: 'Official Channel' },
+    ],
+  },
+  {
+    keys: ['aespa', 'karina', 'winter', 'giselle', 'ningning'],
+    members: [
+      { name: 'aespa', handle: '@aespa', badge: 'Official Channel' },
+      { name: 'KARINA', handle: '@katarinabluu', badge: 'aespa' },
+    ],
+  },
+  {
+    keys: ['newjeans', 'minji', 'hanni', 'danielle', 'haerin', 'hyein'],
+    members: [{ name: 'NewJeans', handle: '@NewJeans_official', badge: 'Official Channel' }],
+  },
+];
+
+function extractQuotedReplyNearYoutubeCue(text: string): string | null {
+  if (!text) return null;
+  // Look for quoted speech near reply / comment / trả lời / rep / bình luận / gõ cues
+  const cueRegex =
+    /(?:reply|trả lời|rep lại|phản hồi|bình luận lại|comment lại|gõ dòng|nhắn lại|viết lại)[^"“”\n]{0,90}["“]([^"”\n]{4,220})["”]/i;
+  const m = text.match(cueRegex);
+  if (m && m[1]?.trim().length >= 4) {
+    return m[1].trim();
+  }
+  // Fallback: quoted line containing Main's handle or thank-you/music/collab cue near YouTube mention
+  const ytBlockIdx = text.search(/(?:youtube|bình luận|comment|trending|mv|top\s*#?1|top\s*#?2)/i);
+  if (ytBlockIdx >= 0) {
+    const windowText = text.slice(Math.max(0, ytBlockIdx - 120), ytBlockIdx + 520);
+    const quoteMatch = windowText.match(/["“]([^"”\n]{6,200})["”]/);
+    if (quoteMatch && quoteMatch[1]?.trim().length >= 6) {
+      const candidate = quoteMatch[1].trim();
+      if (!/^\[.*\]$/.test(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
 /**
- * Làm mới luồng bình luận cho 1 video Trending mà tuyệt đối giữ nguyên toàn bộ bình luận của Main (`isMc: true`).
+ * Đồng bộ hai chiều Truyện <-> YouTube cho bình luận của Main:
+ * - Quét các lượt truyện gần đây để bắt phản hồi / thả tim / reply của nghệ sĩ chủ video hoặc NPC/nhóm liên quan (VD: Lisa / BLACKPINK).
+ * - Cập nhật lượt tim thực tế (không bị kẹt 1 tim từ bản thân) & sinh luồng phản hồi (reply) của fan/netizen bám ngữ cảnh video & bình luận của Main.
+ */
+export function enrichMcYoutubeCommentsWithReplies(
+  state: ArkState,
+  phone: ShowbizPhoneState,
+  video: ShowbizTrendingItem,
+  mcComments: ShowbizMusicComment[],
+  reloadNonce = 0,
+): { comments: ShowbizMusicComment[]; addedRepliesCount: number; syncedStoryRepliesCount: number } {
+  if (!mcComments || mcComments.length === 0) {
+    return { comments: [], addedRepliesCount: 0, syncedStoryRepliesCount: 0 };
+  }
+
+  const mc = getShowbizMcProfile(state);
+  const clockLabel = getStoryClockCompactLabel(state);
+  const now = Date.now();
+  const channelLower = `${video.channelName || ''} ${video.channelHandle || ''} ${video.title || ''}`.toLowerCase();
+
+  // Build candidate artist/NPC responders for this video
+  const candidateActors: Array<{
+    name: string;
+    handle: string;
+    badge: string;
+    isOwner: boolean;
+    matchKeys: string[];
+  }> = [
+    {
+      name: video.channelName || 'Chủ kênh',
+      handle:
+        video.channelHandle ||
+        `@${(video.channelName || 'artist').toLowerCase().replace(/[^a-z0-9]/g, '')}`,
+      badge: 'Chủ kênh',
+      isOwner: true,
+      matchKeys: [
+        normalizeCharacterKey(video.channelName || ''),
+        ...(video.channelName || '')
+          .toLowerCase()
+          .split(/[\s\-_\/&|,]+/)
+          .filter((w) => w.length >= 3),
+      ].filter(Boolean),
+    },
+  ];
+
+  for (const grp of YOUTUBE_ARTIST_GROUP_ALIASES) {
+    if (grp.keys.some((k) => channelLower.includes(k))) {
+      for (const mem of grp.members) {
+        if (
+          !candidateActors.some(
+            (a) => normalizeCharacterKey(a.name) === normalizeCharacterKey(mem.name),
+          )
+        ) {
+          candidateActors.push({
+            name: mem.name,
+            handle: mem.handle,
+            badge: mem.badge,
+            isOwner:
+              normalizeCharacterKey(mem.name) === normalizeCharacterKey(video.channelName || '') ||
+              channelLower.includes(mem.name.toLowerCase()),
+            matchKeys: [normalizeCharacterKey(mem.name), mem.name.toLowerCase()],
+          });
+        }
+      }
+    }
+  }
+
+  // Scan recent story turns for NPC/artist YouTube reaction or reply
+  const recentTurns = (state.turns || []).slice(-12);
+  const storyRepliesDetected: Array<{
+    actor: (typeof candidateActors)[number];
+    text: string;
+    hearted: boolean;
+  }> = [];
+
+  for (let tIdx = recentTurns.length - 1; tIdx >= 0; tIdx -= 1) {
+    const turn = recentTurns[tIdx];
+    const combined = `${turn.assistant || ''}\n${turn.user || ''}`;
+    const combinedLower = combined.toLowerCase();
+    const hasYoutubeSignal =
+      /(?:youtube|bình luận|comment|reply|trả lời|thả tim|thả tym|rep lại|trending|showbiztube|top\s*#?1|top\s*#?2)/i.test(
+        combinedLower,
+      );
+    if (!hasYoutubeSignal) continue;
+
+    for (const actor of candidateActors) {
+      const mentioned = actor.matchKeys.some((k) => k && combinedLower.includes(k));
+      if (!mentioned) continue;
+      if (
+        storyRepliesDetected.some(
+          (x) => normalizeCharacterKey(x.actor.name) === normalizeCharacterKey(actor.name),
+        )
+      ) {
+        continue;
+      }
+      const hasHeartCue = /(?:thả tim|thả tym|bấm tim|like bình luận|hearted|tim cho bình luận)/i.test(
+        combinedLower,
+      );
+      const hasReplyCue = /(?:reply|trả lời|phản hồi|rep lại|bình luận lại|comment lại|gõ dòng|nhắn dưới|cảm ơn|khen lại|trêu lại)/i.test(
+        combinedLower,
+      );
+      if (!hasHeartCue && !hasReplyCue && storyRepliesDetected.length > 0) continue;
+
+      const extracted = extractQuotedReplyNearYoutubeCue(turn.assistant || '');
+      if (extracted || hasReplyCue || hasHeartCue) {
+        const cleanHandle = mc.handle.startsWith('@') ? mc.handle : `@${mc.handle}`;
+        const replyText =
+          extracted ||
+          `Cảm ơn ${mc.name} (${cleanHandle}) đã ghé xem và để lại bình luận nha! Rất trân trọng sự ủng hộ của bạn, chúc sản phẩm của bạn cũng bùng nổ trên BXH nhé ✨🔥`;
+        storyRepliesDetected.push({
+          actor,
+          text: replyText.slice(0, 260),
+          hearted: hasHeartCue || hasReplyCue || actor.isOwner,
+        });
+      }
+    }
+  }
+
+  // Compute fame scale for realistic likes on Main's verified comment
+  const followers = Math.max(
+    phone.creatorStats?.instaFollowers || 0,
+    phone.creatorStats?.youtubeSubscribers || 0,
+    phone.creatorStats?.spotifyMonthlyListeners || 0,
+    18_000,
+  );
+  const fameMult =
+    followers >= 10_000_000
+      ? 3.8
+      : followers >= 2_000_000
+        ? 2.4
+        : followers >= 500_000
+          ? 1.5
+          : followers >= 100_000
+            ? 1.0
+            : 0.55;
+
+  const replyViewers: Array<{
+    name: string;
+    handle: string;
+    tone: ShowbizFanCommentTone;
+    badge?: string;
+  }> = [
+    { name: 'Hải Yến', handle: '@haiyen.blink', tone: 'stan', badge: 'Fan cứng' },
+    { name: 'Minh Quân', handle: '@mquan_808', tone: 'fan', badge: 'Cày view' },
+    { name: 'Chloe Park', handle: '@chloepark.la', tone: 'stan', badge: 'Verified Fan' },
+    { name: 'Quang Huy', handle: '@qhuy.chart', tone: 'netizen' },
+    { name: 'Tường Vy', handle: '@tuongvy_music', tone: 'fan' },
+    { name: 'Jayden West', handle: '@jayden_westcoast', tone: 'critic', badge: 'Chart Watcher' },
+    { name: 'An Nhiên', handle: '@annhien_daily', tone: 'netizen' },
+    { name: 'Kira Sato', handle: '@kirasato_jp', tone: 'stan' },
+  ];
+
+  let addedRepliesCount = 0;
+  let syncedStoryRepliesCount = 0;
+
+  const enriched = mcComments.map((cm, idx) => {
+    const existingReplies = cm.replies || [];
+    const newReplies: ShowbizMusicCommentReply[] = [];
+    let artistHeartedBy = cm.artistHeartedBy;
+    const seed = hashSeedString(`${video.id}|${cm.id}|${cm.text}|r:${reloadNonce}|${idx}`);
+
+    // 1) Inject story-synced NPC / artist replies (e.g. Lisa / BLACKPINK)
+    for (let sIdx = 0; sIdx < storyRepliesDetected.length; sIdx += 1) {
+      const det = storyRepliesDetected[sIdx];
+      if (det.hearted && !artistHeartedBy) {
+        artistHeartedBy = det.actor.name;
+      }
+      const alreadyHasActorReply = existingReplies.some(
+        (r) =>
+          normalizeCharacterKey(r.authorName) === normalizeCharacterKey(det.actor.name) &&
+          r.isStorySynced,
+      );
+      if (!alreadyHasActorReply) {
+        syncedStoryRepliesCount += 1;
+        newReplies.push({
+          id: `sb_yt_rep_story_${cm.id}_${normalizeCharacterKey(det.actor.name)}`,
+          authorName: det.actor.name,
+          authorHandle: det.actor.handle,
+          tone: 'npc',
+          badgeLabel: `${det.actor.badge} · Truyện`,
+          text: det.text,
+          likes: Math.max(420, Math.round((video.likesCount || 4500) * 0.035 + 320 * fameMult)),
+          verified: true,
+          isArtistOwner: det.actor.isOwner,
+          isStorySynced: true,
+          createdAt: now - (storyRepliesDetected.length - sIdx) * 45_000,
+          storyTimeLabel: clockLabel,
+        });
+      }
+    }
+
+    // 2) Community / fan / netizen replies reacting to Main's comment on this video
+    const hasArtistReplyNow =
+      Boolean(artistHeartedBy) ||
+      existingReplies.some((r) => r.isArtistOwner) ||
+      newReplies.some((r) => r.isArtistOwner);
+    const targetCommunityCount = Math.min(6, 2 + Math.min(3, reloadNonce));
+    const existingCommunityCount = existingReplies.filter((r) => !r.isArtistOwner && !r.isMc).length;
+    const neededCommunity = Math.max(0, targetCommunityCount - existingCommunityCount);
+
+    const isOtherArtistVideo = !video.isMcRelated;
+    const shortChan = video.channelName || 'nghệ sĩ này';
+    const communityTemplates = hasArtistReplyNow
+      ? [
+          `Ôi trời ơi ${artistHeartedBy || shortChan} vừa rep thẳng bình luận của ${mc.name} luôn kìa!! Hai bên tương tác đỉnh quá 😭🔥`,
+          `Khoảnh khắc lịch sử dưới phần bình luận YouTube! ${mc.name} × ${shortChan} mà collab thật thì sập hết BXH mất!!`,
+          `Chụp màn hình gấp mọi người ơi, ${mc.name} chính chủ vào khen xong còn được ${artistHeartedBy || shortChan} thả tim + rep lại 😍`,
+          `Hai nghệ sĩ đang đua Top Trending mà vẫn tôn trọng ủng hộ nhau thế này, quá văn minh luôn 👏`,
+          `Từ bên X / Threads chạy qua kiểm chứng xem có đúng ${mc.name} bình luận ở đây không, đúng chính chủ tick xanh thật!!`,
+          `Năng lượng của ${mc.name} với ${shortChan} hợp vibe kinh khủng, mong sớm có màn đứng chung sân khấu 🔥`,
+        ]
+      : isOtherArtistVideo
+        ? [
+            `Khoan đã, có phải ${mc.name} (${mc.handle}) chính chủ vào bình luận video của ${shortChan} không vậy?! 😱🔥`,
+            `Thấy ${mc.name} xuất hiện dưới MV của ${shortChan} mà nổi hết da gà, nghệ sĩ lớn tôn trọng nhau quá đỉnh 👏`,
+            `Hóng màn collab giữa ${mc.name} và ${shortChan} lắm rồi nha, bình luận này mà lên Top comment chắc cháy luôn!`,
+            `Đang cày view cho ${shortChan} tự dưng thấy ${mc.name} hiện lên trên đầu bình luận, xỉu ngang luôn á 😂❤️`,
+            `Tinh thần fair-play giữa các nghệ sĩ Top Trending đỉnh thật sự, ủng hộ cả ${shortChan} lẫn ${mc.name} luôn 🔥`,
+            `Cả fan ${shortChan} lẫn fan ${mc.name} kéo vào thả tim cho bình luận này đông nghẹt luôn rồi kìa!`,
+          ]
+        : [
+            `Chính chủ ${mc.name} vào tương tác với fan luôn rồi kìa!! Mãi ủng hộ ${mc.name} lên Top #1 🔥🔥`,
+            `Nghe đi nghe lại từ nãy tới giờ vẫn mê, cảm ơn ${mc.name} vì sản phẩm quá chất lượng ❤️`,
+            `Ai đọc được bình luận chính chủ của ${mc.name} nhớ thả tim kéo tương tác lên nóc nhà nào 👏`,
+            `Nhạc lần này của ${mc.name} cuốn thật sự, mong sớm ra thêm bản live hoặc MV hậu trường nha!`,
+          ];
+
+    for (let i = 0; i < neededCommunity; i += 1) {
+      const vIdx = (seed + i * 3 + reloadNonce * 2) % replyViewers.length;
+      const viewer = replyViewers[vIdx];
+      const tpl = communityTemplates[(seed + i + reloadNonce) % communityTemplates.length];
+      newReplies.push({
+        id: `sb_yt_rep_fan_${cm.id}_${reloadNonce}_${i}_${now}`,
+        authorName: viewer.name,
+        authorHandle: viewer.handle,
+        tone: viewer.tone,
+        ...(viewer.badge ? { badgeLabel: viewer.badge } : {}),
+        text: tpl,
+        likes: Math.max(
+          12,
+          Math.round((28 + ((seed + i * 19) % 140)) * fameMult * (hasArtistReplyNow ? 1.8 : 1)),
+        ),
+        createdAt: now - (neededCommunity - i) * 30_000,
+        storyTimeLabel: clockLabel,
+      });
+    }
+
+    const mergedReplies = mergeCommentReplies(existingReplies, newReplies, 18);
+    const deltaAdded = Math.max(0, mergedReplies.length - existingReplies.length);
+    addedRepliesCount += deltaAdded;
+
+    // 3) Realistic like count growth for Main's comment (never stuck at 1 after reload/sync!)
+    const artistBoost = hasArtistReplyNow ? 2.15 : 1;
+    const targetLikesFloor = Math.max(
+      18,
+      Math.round(
+        (36 + (seed % 95) + reloadNonce * 24) *
+          fameMult *
+          artistBoost +
+          Math.min(4800, (video.likesCount || 800) * 0.012),
+      ),
+    );
+    const currentLikes = Math.max(1, cm.likes || 1);
+    const nextLikes =
+      currentLikes <= 2
+        ? targetLikesFloor
+        : Math.max(
+            currentLikes + (reloadNonce > 0 || deltaAdded > 0 ? Math.max(5, Math.round(targetLikesFloor * 0.14)) : 0),
+            targetLikesFloor,
+          );
+
+    return {
+      ...cm,
+      isMc: true,
+      likes: Math.min(95_000, nextLikes),
+      ...(artistHeartedBy ? { artistHeartedBy } : {}),
+      ...(mergedReplies.length > 0 ? { replies: mergedReplies } : {}),
+    };
+  });
+
+  return { comments: enriched, addedRepliesCount, syncedStoryRepliesCount };
+}
+
+/**
+ * Tự động đồng bộ hai chiều các phản hồi từ mạch truyện / cắt cảnh NPC (như Lisa / BLACKPINK...)
+ * vào toàn bộ video Trending trên YouTube mà Main đã bình luận.
+ */
+export function syncAllTrendingYoutubeCommentsFromStory(
+  state: ArkState,
+  phone: ShowbizPhoneState,
+): {
+  trendingVideos?: ShowbizTrendingItem[];
+  youtubeMcCommentsByVideoKey?: Record<string, ShowbizMusicComment[]>;
+  syncedRepliesCount: number;
+} {
+  const videos = phone.trendingVideos || [];
+  if (videos.length === 0) {
+    return {
+      trendingVideos: phone.trendingVideos,
+      youtubeMcCommentsByVideoKey: phone.youtubeMcCommentsByVideoKey,
+      syncedRepliesCount: 0,
+    };
+  }
+
+  const archive: Record<string, ShowbizMusicComment[]> = {
+    ...(phone.youtubeMcCommentsByVideoKey || {}),
+  };
+  let totalSynced = 0;
+  let changed = false;
+
+  const nextVideos = videos.map((v) => {
+    const key = makeYoutubeVideoCommentKey(v);
+    const archivedMc = [
+      ...(archive[v.id] || []),
+      ...(v.releaseId ? archive[`rel::${v.releaseId}`] || [] : []),
+      ...(key ? archive[key] || [] : []),
+    ].filter((c) => c && c.isMc);
+    const existingMc = (v.comments || []).filter((c) => c.isMc);
+    const allMc = dedupeMusicCommentsKeepingMcFirst([...existingMc, ...archivedMc], [], 30);
+    if (allMc.length === 0) return v;
+
+    const enriched = enrichMcYoutubeCommentsWithReplies(state, phone, v, allMc, 0);
+    if (
+      enriched.addedRepliesCount > 0 ||
+      enriched.syncedStoryRepliesCount > 0 ||
+      enriched.comments.some((c, i) => c.likes !== allMc[i]?.likes || c.artistHeartedBy !== allMc[i]?.artistHeartedBy)
+    ) {
+      changed = true;
+      totalSynced += enriched.addedRepliesCount + enriched.syncedStoryRepliesCount;
+    }
+
+    const others = (v.comments || []).filter((c) => !c.isMc);
+    const mergedComments = dedupeMusicCommentsKeepingMcFirst(enriched.comments, others, 45);
+    const mcOnly = mergedComments.filter((c) => c.isMc);
+    if (mcOnly.length > 0) {
+      archive[v.id] = mcOnly;
+      if (v.releaseId) archive[`rel::${v.releaseId}`] = mcOnly;
+      if (key) archive[key] = mcOnly;
+    }
+    const totalReplyCount = mergedComments.reduce((s, c) => s + (c.replies?.length || 0), 0);
+    return {
+      ...v,
+      comments: mergedComments,
+      commentsCount: Math.max(v.commentsCount || 0, mergedComments.length + totalReplyCount),
+    };
+  });
+
+  if (!changed) {
+    return {
+      trendingVideos: phone.trendingVideos,
+      youtubeMcCommentsByVideoKey: phone.youtubeMcCommentsByVideoKey,
+      syncedRepliesCount: 0,
+    };
+  }
+
+  return {
+    trendingVideos: nextVideos,
+    youtubeMcCommentsByVideoKey: archive,
+    syncedRepliesCount: totalSynced,
+  };
+}
+
+/**
+ * Làm mới luồng bình luận cho 1 video Trending mà tuyệt đối giữ nguyên toàn bộ bình luận của Main (`isMc: true`)
+ * đồng thời đồng bộ reply từ truyện/NPC & cộng đồng fan vào đúng luồng bình luận của Main.
  */
 export function refreshTrendingVideoCommentsPreservingMc(
   state: ArkState,
@@ -3697,12 +4173,21 @@ export function refreshTrendingVideoCommentsPreservingMc(
   comments: ShowbizMusicComment[];
   preservedMcCount: number;
   addedAudienceCount: number;
+  addedRepliesCount: number;
+  syncedStoryRepliesCount: number;
 } {
   const existingMc = (video.comments || []).filter((c) => c.isMc);
-  const allMc = dedupeMusicCommentsKeepingMcFirst(
+  const baseMc = dedupeMusicCommentsKeepingMcFirst(
     [...existingMc, ...(archivedMcComments || [])],
     [],
     30,
+  );
+  const enrichedMc = enrichMcYoutubeCommentsWithReplies(
+    state,
+    phone,
+    video,
+    baseMc,
+    Math.max(1, reloadNonce),
   );
   const freshAudience = generateTrendingVideoComments(
     state,
@@ -3710,11 +4195,13 @@ export function refreshTrendingVideoCommentsPreservingMc(
     video,
     reloadNonce,
   );
-  const merged = dedupeMusicCommentsKeepingMcFirst(allMc, freshAudience, 45);
+  const merged = dedupeMusicCommentsKeepingMcFirst(enrichedMc.comments, freshAudience, 45);
   return {
     comments: merged,
-    preservedMcCount: allMc.length,
+    preservedMcCount: enrichedMc.comments.length,
     addedAudienceCount: freshAudience.length,
+    addedRepliesCount: enrichedMc.addedRepliesCount,
+    syncedStoryRepliesCount: enrichedMc.syncedStoryRepliesCount,
   };
 }
 

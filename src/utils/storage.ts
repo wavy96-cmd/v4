@@ -57,6 +57,7 @@ import type {
   ShowbizMusicChartBoard,
   ShowbizMusicChartEntry,
   ShowbizMusicComment,
+  ShowbizMusicCommentReply,
   ShowbizMusicRelease,
   ShowbizMusicReleaseType,
   ShowbizNewsArticle,
@@ -69,6 +70,7 @@ import type {
   ShowbizPhoneNotificationItem,
   ShowbizPhoneNotificationKind,
   ShowbizPhonePost,
+  ShowbizPublishedShopProduct,
   ShowbizRapidLikeEvent,
   ShowbizThreadsPost,
   ShowbizThreadsReply,
@@ -90,6 +92,8 @@ import type {
   ShowbizVisualImageMeta,
   ShowbizWallpaperConfig,
   ShowbizWallpaperThemeId,
+  ShowbizWardrobeItem,
+  ShowbizWardrobeSlot,
   ShowbizYoutubeChannelEntry,
   ShowbizYoutubeCreatorType,
   StoryClockState,
@@ -98,6 +102,78 @@ import type {
   Turn,
   ViewName,
 } from '../types/ark';
+
+const VALID_WARDROBE_SLOTS = new Set<ShowbizWardrobeSlot>([
+  'clothing',
+  'footwear',
+  'eyewear',
+  'necklace',
+  'watch',
+  'jewelry',
+  'accessory',
+]);
+
+function normalizeMusicCommentReplies(
+  rawReplies: unknown,
+  now: number,
+  prefix = 'sb_yt_rep',
+): ShowbizMusicCommentReply[] | undefined {
+  if (!Array.isArray(rawReplies) || rawReplies.length === 0) return undefined;
+  const cleaned = rawReplies
+    .map((rp, rIdx): ShowbizMusicCommentReply | null => {
+      if (!rp || typeof rp !== 'object') return null;
+      const r = rp as Record<string, unknown>;
+      const text = typeof r.text === 'string' ? r.text.trim().slice(0, 380) : '';
+      if (!text) return null;
+      const tone =
+        r.tone === 'fan' ||
+        r.tone === 'stan' ||
+        r.tone === 'netizen' ||
+        r.tone === 'hater' ||
+        r.tone === 'critic' ||
+        r.tone === 'npc'
+          ? r.tone
+          : 'netizen';
+      return {
+        id:
+          typeof r.id === 'string' && r.id.trim()
+            ? r.id.trim().slice(0, 80)
+            : `${prefix}_${rIdx}_${now}`,
+        authorName:
+          typeof r.authorName === 'string' && r.authorName.trim()
+            ? r.authorName.trim().slice(0, 56)
+            : 'Khán giả',
+        authorHandle:
+          typeof r.authorHandle === 'string' && r.authorHandle.trim()
+            ? r.authorHandle.trim().slice(0, 40)
+            : '@viewer',
+        tone,
+        ...(typeof r.badgeLabel === 'string' && r.badgeLabel.trim()
+          ? { badgeLabel: r.badgeLabel.trim().slice(0, 44) }
+          : {}),
+        ...(r.verified ? { verified: true } : {}),
+        ...(r.isArtistOwner ? { isArtistOwner: true } : {}),
+        ...(r.isMc ? { isMc: true } : {}),
+        ...(r.isStorySynced ? { isStorySynced: true } : {}),
+        text,
+        likes:
+          typeof r.likes === 'number' && Number.isFinite(r.likes)
+            ? Math.max(0, Math.round(r.likes))
+            : 0,
+        ...(r.likedByMc ? { likedByMc: true } : {}),
+        createdAt:
+          typeof r.createdAt === 'number' && Number.isFinite(r.createdAt)
+            ? r.createdAt
+            : now,
+        ...(typeof r.storyTimeLabel === 'string' && r.storyTimeLabel.trim()
+          ? { storyTimeLabel: r.storyTimeLabel.trim().slice(0, 40) }
+          : {}),
+      };
+    })
+    .filter((x): x is ShowbizMusicCommentReply => Boolean(x))
+    .slice(0, 24);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
 import { normalizeAnimeJourneyHistory } from './animeJourney';
 import {
   normalizeCharacterHandle,
@@ -5852,6 +5928,75 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                         ? Math.min(batchQty, Math.max(0, Math.round(pi.soldQty)))
                         : 0;
                     const pMeta = normalizeVisualMeta(pi.imageMeta);
+                    const rawOrigin =
+                      pi.origin === 'quick_catalog' ||
+                      pi.origin === 'custom_design' ||
+                      pi.origin === 'manual'
+                        ? pi.origin
+                        : undefined;
+                    let expertReview: ShowbizVentureProductItem['expertReview'] = undefined;
+                    if (pi.expertReview && typeof pi.expertReview === 'object') {
+                      const er = pi.expertReview as Record<string, unknown>;
+                      const rawGrade = er.grade;
+                      const grade =
+                        rawGrade === 'S' ||
+                        rawGrade === 'A' ||
+                        rawGrade === 'B' ||
+                        rawGrade === 'C' ||
+                        rawGrade === 'D'
+                          ? rawGrade
+                          : 'B';
+                      const panelNotes = Array.isArray(er.panelNotes)
+                        ? er.panelNotes
+                            .filter((n): n is Record<string, unknown> => Boolean(n && typeof n === 'object'))
+                            .slice(0, 6)
+                            .map((n) => ({
+                              role: typeof n.role === 'string' ? n.role.trim().slice(0, 80) : 'Chuyên gia',
+                              expertName:
+                                typeof n.expertName === 'string' ? n.expertName.trim().slice(0, 60) : 'Cố vấn',
+                              score:
+                                typeof n.score === 'number' && Number.isFinite(n.score)
+                                  ? Math.max(0, Math.min(100, Math.round(n.score)))
+                                  : 75,
+                              comment: typeof n.comment === 'string' ? n.comment.trim().slice(0, 320) : '',
+                            }))
+                        : [];
+                      const risks = Array.isArray(er.risks)
+                        ? er.risks
+                            .filter((r): r is string => typeof r === 'string' && Boolean(r.trim()))
+                            .map((r) => r.trim().slice(0, 220))
+                            .slice(0, 8)
+                        : [];
+                      const suggestions = Array.isArray(er.suggestions)
+                        ? er.suggestions
+                            .filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))
+                            .map((s) => s.trim().slice(0, 220))
+                            .slice(0, 8)
+                        : [];
+                      if (typeof er.overallScore === 'number' && Number.isFinite(er.overallScore)) {
+                        expertReview = {
+                          overallScore: Math.max(0, Math.min(100, Math.round(er.overallScore))),
+                          grade,
+                          verdictLabel:
+                            typeof er.verdictLabel === 'string' && er.verdictLabel.trim()
+                              ? er.verdictLabel.trim().slice(0, 120)
+                              : 'Đã qua thẩm định chuyên gia',
+                          summary:
+                            typeof er.summary === 'string' ? er.summary.trim().slice(0, 320) : '',
+                          panelNotes,
+                          risks,
+                          suggestions,
+                          demandBoostDelta:
+                            typeof er.demandBoostDelta === 'number' && Number.isFinite(er.demandBoostDelta)
+                              ? Math.max(-15, Math.min(15, Math.round(er.demandBoostDelta)))
+                              : 0,
+                          reviewedAt:
+                            typeof er.reviewedAt === 'number' && Number.isFinite(er.reviewedAt)
+                              ? er.reviewedAt
+                              : now,
+                        };
+                      }
+                    }
                     return {
                       id:
                         typeof pi.id === 'string' && pi.id.trim()
@@ -5881,6 +6026,29 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                         ? { thumbData: pi.thumbData.trim() }
                         : {}),
                       ...(pMeta ? { imageMeta: pMeta } : {}),
+                      ...(rawOrigin ? { origin: rawOrigin } : {}),
+                      ...(typeof pi.material === 'string' && pi.material.trim()
+                        ? { material: pi.material.trim().slice(0, 120) }
+                        : {}),
+                      ...(typeof pi.styleVibe === 'string' && pi.styleVibe.trim()
+                        ? { styleVibe: pi.styleVibe.trim().slice(0, 120) }
+                        : {}),
+                      ...(typeof pi.colorPattern === 'string' && pi.colorPattern.trim()
+                        ? { colorPattern: pi.colorPattern.trim().slice(0, 120) }
+                        : {}),
+                      ...(typeof pi.conceptNote === 'string' && pi.conceptNote.trim()
+                        ? { conceptNote: pi.conceptNote.trim().slice(0, 360) }
+                        : {}),
+                      ...(expertReview ? { expertReview } : {}),
+                      ...(typeof pi.releasedStoryDate === 'string' && pi.releasedStoryDate.trim()
+                        ? { releasedStoryDate: pi.releasedStoryDate.trim().slice(0, 48) }
+                        : {}),
+                      ...(typeof pi.fashionHouseId === 'string' && pi.fashionHouseId.trim()
+                        ? { fashionHouseId: pi.fashionHouseId.trim().slice(0, 64) }
+                        : {}),
+                      ...(typeof pi.fashionHouseName === 'string' && pi.fashionHouseName.trim()
+                        ? { fashionHouseName: pi.fashionHouseName.trim().slice(0, 72) }
+                        : {}),
                     };
                   })
                   .filter((x): x is ShowbizVentureProductItem => Boolean(x))
@@ -5908,7 +6076,19 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                 ? { dropCode: v.dropCode.trim().slice(0, 36) }
                 : {}),
               ...(fashionLine ? { fashionLine } : {}),
+              ...(typeof v.fashionHouseId === 'string' && v.fashionHouseId.trim()
+                ? { fashionHouseId: v.fashionHouseId.trim().slice(0, 64) }
+                : {}),
+              ...(typeof v.fashionHouseName === 'string' && v.fashionHouseName.trim()
+                ? { fashionHouseName: v.fashionHouseName.trim().slice(0, 72) }
+                : {}),
               ...(items && items.length > 0 ? { items } : {}),
+              ...(typeof v.maxProductSlots === 'number' && Number.isFinite(v.maxProductSlots) && v.maxProductSlots > 0
+                ? { maxProductSlots: Math.max(1, Math.min(30, Math.round(v.maxProductSlots))) }
+                : {}),
+              ...(typeof v.maxTotalUnitsCap === 'number' && Number.isFinite(v.maxTotalUnitsCap) && v.maxTotalUnitsCap > 0
+                ? { maxTotalUnitsCap: Math.max(50, Math.min(500_000, Math.round(v.maxTotalUnitsCap))) }
+                : {}),
               ...(typeof v.productionCostUsd === 'number' &&
               Number.isFinite(v.productionCostUsd)
                 ? { productionCostUsd: Math.max(0, Number(v.productionCostUsd.toFixed(2))) }
@@ -6960,6 +7140,193 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             return wavs.length > 0 ? { studioWavFiles: wavs } : {};
           })()
         : {}),
+      ...(Array.isArray(eco.wardrobe)
+        ? (() => {
+            const wardrobeItems: ShowbizWardrobeItem[] = eco.wardrobe
+              .map((raw, idx): ShowbizWardrobeItem | null => {
+                if (!raw || typeof raw !== 'object') return null;
+                const w = raw as Record<string, unknown>;
+                const name = typeof w.name === 'string' ? w.name.trim().slice(0, 100) : '';
+                if (!name) return null;
+                const slot =
+                  typeof w.slot === 'string' &&
+                  VALID_WARDROBE_SLOTS.has(w.slot as ShowbizWardrobeSlot)
+                    ? (w.slot as ShowbizWardrobeSlot)
+                    : 'clothing';
+                const source: ShowbizWardrobeItem['source'] =
+                  w.source === 'fashion_shop' ||
+                  w.source === 'mc_venture_release' ||
+                  w.source === 'custom_wardrobe'
+                    ? w.source
+                    : 'fashion_shop';
+                return {
+                  id:
+                    typeof w.id === 'string' && w.id.trim()
+                      ? w.id.trim().slice(0, 80)
+                      : `ward_${idx}_${now}`,
+                  name,
+                  brandId:
+                    typeof w.brandId === 'string' && w.brandId.trim()
+                      ? w.brandId.trim().slice(0, 64)
+                      : 'custom_atelier',
+                  brandName:
+                    typeof w.brandName === 'string' && w.brandName.trim()
+                      ? w.brandName.trim().slice(0, 72)
+                      : 'Tủ đồ riêng',
+                  slot,
+                  categoryLabel:
+                    typeof w.categoryLabel === 'string' && w.categoryLabel.trim()
+                      ? w.categoryLabel.trim().slice(0, 64)
+                      : 'Trang phục',
+                  ...(typeof w.styleVibe === 'string' && w.styleVibe.trim()
+                    ? { styleVibe: w.styleVibe.trim().slice(0, 120) }
+                    : {}),
+                  ...(typeof w.material === 'string' && w.material.trim()
+                    ? { material: w.material.trim().slice(0, 120) }
+                    : {}),
+                  ...(typeof w.colorPattern === 'string' && w.colorPattern.trim()
+                    ? { colorPattern: w.colorPattern.trim().slice(0, 120) }
+                    : {}),
+                  ...(typeof w.editionLabel === 'string' && w.editionLabel.trim()
+                    ? { editionLabel: w.editionLabel.trim().slice(0, 64) }
+                    : {}),
+                  priceUsd:
+                    typeof w.priceUsd === 'number' && Number.isFinite(w.priceUsd)
+                      ? Math.max(0, Number(w.priceUsd.toFixed(2)))
+                      : 0,
+                  equipped: Boolean(w.equipped),
+                  ...(typeof w.imageUrl === 'string' && w.imageUrl.trim()
+                    ? { imageUrl: w.imageUrl.trim() }
+                    : {}),
+                  ...(typeof w.notes === 'string' && w.notes.trim()
+                    ? { notes: w.notes.trim().slice(0, 260) }
+                    : {}),
+                  source,
+                  ...(typeof w.ventureId === 'string' && w.ventureId.trim()
+                    ? { ventureId: w.ventureId.trim().slice(0, 64) }
+                    : {}),
+                  ...(typeof w.ventureItemId === 'string' && w.ventureItemId.trim()
+                    ? { ventureItemId: w.ventureItemId.trim().slice(0, 64) }
+                    : {}),
+                  acquiredAt:
+                    typeof w.acquiredAt === 'number' && Number.isFinite(w.acquiredAt)
+                      ? w.acquiredAt
+                      : now,
+                };
+              })
+              .filter((x): x is ShowbizWardrobeItem => Boolean(x))
+              .slice(0, 180);
+            return wardrobeItems.length > 0 ? { wardrobe: wardrobeItems } : {};
+          })()
+        : {}),
+      ...(Array.isArray(eco.publishedFashionShopProducts)
+        ? (() => {
+            const pubItems: ShowbizPublishedShopProduct[] = eco.publishedFashionShopProducts
+              .map((raw, idx): ShowbizPublishedShopProduct | null => {
+                if (!raw || typeof raw !== 'object') return null;
+                const p = raw as Record<string, unknown>;
+                const name = typeof p.name === 'string' ? p.name.trim().slice(0, 100) : '';
+                if (!name) return null;
+                const slot =
+                  typeof p.slot === 'string' &&
+                  VALID_WARDROBE_SLOTS.has(p.slot as ShowbizWardrobeSlot)
+                    ? (p.slot as ShowbizWardrobeSlot)
+                    : 'clothing';
+                const productType: ShowbizFashionProductType =
+                  p.productType === 'shoes' ||
+                  p.productType === 'tops' ||
+                  p.productType === 'bottoms_set' ||
+                  p.productType === 'accessories' ||
+                  p.productType === 'custom'
+                    ? p.productType
+                    : 'tops';
+                return {
+                  id:
+                    typeof p.id === 'string' && p.id.trim()
+                      ? p.id.trim().slice(0, 96)
+                      : `pub_${idx}_${now}`,
+                  ventureId:
+                    typeof p.ventureId === 'string' && p.ventureId.trim()
+                      ? p.ventureId.trim().slice(0, 64)
+                      : '',
+                  ventureName:
+                    typeof p.ventureName === 'string' && p.ventureName.trim()
+                      ? p.ventureName.trim().slice(0, 96)
+                      : 'BST Thời trang',
+                  ventureItemId:
+                    typeof p.ventureItemId === 'string' && p.ventureItemId.trim()
+                      ? p.ventureItemId.trim().slice(0, 64)
+                      : `item_${idx}`,
+                  brandId:
+                    typeof p.brandId === 'string' && p.brandId.trim()
+                      ? p.brandId.trim().slice(0, 64)
+                      : 'mc_house',
+                  brandName:
+                    typeof p.brandName === 'string' && p.brandName.trim()
+                      ? p.brandName.trim().slice(0, 72)
+                      : 'Studio Entertainment',
+                  name,
+                  slot,
+                  productType,
+                  categoryLabel:
+                    typeof p.categoryLabel === 'string' && p.categoryLabel.trim()
+                      ? p.categoryLabel.trim().slice(0, 64)
+                      : 'BST Thời trang',
+                  ...(typeof p.subStyle === 'string' && p.subStyle.trim()
+                    ? { subStyle: p.subStyle.trim().slice(0, 64) }
+                    : {}),
+                  ...(typeof p.material === 'string' && p.material.trim()
+                    ? { material: p.material.trim().slice(0, 120) }
+                    : {}),
+                  ...(typeof p.colorPattern === 'string' && p.colorPattern.trim()
+                    ? { colorPattern: p.colorPattern.trim().slice(0, 120) }
+                    : {}),
+                  ...(typeof p.styleVibe === 'string' && p.styleVibe.trim()
+                    ? { styleVibe: p.styleVibe.trim().slice(0, 120) }
+                    : {}),
+                  ...(typeof p.conceptNote === 'string' && p.conceptNote.trim()
+                    ? { conceptNote: p.conceptNote.trim().slice(0, 320) }
+                    : {}),
+                  priceUsd:
+                    typeof p.priceUsd === 'number' && Number.isFinite(p.priceUsd)
+                      ? Math.max(1, Number(p.priceUsd.toFixed(2)))
+                      : 180,
+                  unitCostUsd:
+                    typeof p.unitCostUsd === 'number' && Number.isFinite(p.unitCostUsd)
+                      ? Math.max(0, Number(p.unitCostUsd.toFixed(2)))
+                      : 45,
+                  batchQty:
+                    typeof p.batchQty === 'number' && Number.isFinite(p.batchQty)
+                      ? Math.max(1, Math.round(p.batchQty))
+                      : 100,
+                  soldQty:
+                    typeof p.soldQty === 'number' && Number.isFinite(p.soldQty)
+                      ? Math.max(0, Math.round(p.soldQty))
+                      : 0,
+                  ...(typeof p.imageUrl === 'string' && p.imageUrl.trim()
+                    ? { imageUrl: p.imageUrl.trim() }
+                    : {}),
+                  ...(typeof p.expertScore === 'number' && Number.isFinite(p.expertScore)
+                    ? { expertScore: Math.max(0, Math.min(100, Math.round(p.expertScore))) }
+                    : {}),
+                  ...(p.expertGrade === 'S' ||
+                  p.expertGrade === 'A' ||
+                  p.expertGrade === 'B' ||
+                  p.expertGrade === 'C' ||
+                  p.expertGrade === 'D'
+                    ? { expertGrade: p.expertGrade }
+                    : {}),
+                  publishedAt:
+                    typeof p.publishedAt === 'number' && Number.isFinite(p.publishedAt)
+                      ? p.publishedAt
+                      : now,
+                };
+              })
+              .filter((x): x is ShowbizPublishedShopProduct => Boolean(x))
+              .slice(0, 140);
+            return pubItems.length > 0 ? { publishedFashionShopProducts: pubItems } : {};
+          })()
+        : {}),
       ...(typeof eco.assetsSeededFromCharacterAt === 'number' &&
       Number.isFinite(eco.assetsSeededFromCharacterAt)
         ? { assetsSeededFromCharacterAt: eco.assetsSeededFromCharacterAt }
@@ -7163,6 +7530,17 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                             ? Math.max(0, Math.round(c.likes))
                             : 0,
                         ...(c.likedByMc ? { likedByMc: true } : {}),
+                        ...(typeof c.artistHeartedBy === 'string' && c.artistHeartedBy.trim()
+                          ? { artistHeartedBy: c.artistHeartedBy.trim().slice(0, 64) }
+                          : {}),
+                        ...(() => {
+                          const reps = normalizeMusicCommentReplies(
+                            c.replies,
+                            now,
+                            `sb_tr_rep_${idx}_${cIdx}`,
+                          );
+                          return reps ? { replies: reps } : {};
+                        })(),
                         createdAt:
                           typeof c.createdAt === 'number' && Number.isFinite(c.createdAt)
                             ? c.createdAt
@@ -9259,6 +9637,17 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                       ? Math.max(0, Math.round(c.likes))
                       : 1,
                   ...(c.likedByMc ? { likedByMc: true } : {}),
+                  ...(typeof c.artistHeartedBy === 'string' && c.artistHeartedBy.trim()
+                    ? { artistHeartedBy: c.artistHeartedBy.trim().slice(0, 64) }
+                    : {}),
+                  ...(() => {
+                    const reps = normalizeMusicCommentReplies(
+                      c.replies,
+                      now,
+                      `sb_yt_mc_rep_${cIdx}`,
+                    );
+                    return reps ? { replies: reps } : {};
+                  })(),
                   createdAt:
                     typeof c.createdAt === 'number' && Number.isFinite(c.createdAt)
                       ? c.createdAt

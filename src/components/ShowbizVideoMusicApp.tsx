@@ -35,6 +35,7 @@ import type {
   ShowbizFanCommentTone,
   ShowbizLyricBarPresetId,
   ShowbizMusicComment,
+  ShowbizMusicCommentReply,
   ShowbizMusicRelease,
   ShowbizMusicReleaseType,
   ShowbizPhoneState,
@@ -62,6 +63,7 @@ import {
   mergePreservedMcCommentsIntoTrendingVideos,
   refreshShowbizTrendingWithAi,
   refreshTrendingVideoCommentsPreservingMc,
+  syncAllTrendingYoutubeCommentsFromStory,
   syncYoutubeSubLeaderboard,
 } from '../utils/showbizMediaEngine';
 import { getShowbizMcProfile, makeShowbizHandle } from '../utils/showbizPhone';
@@ -669,15 +671,51 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
     const [trendingCommentDrafts, setTrendingCommentDrafts] = useState<Record<string, string>>({});
     const [reloadingTrendingCommentsId, setReloadingTrendingCommentsId] = useState<string | null>(null);
     const [trendingCommentReloadNonce, setTrendingCommentReloadNonce] = useState<Record<string, number>>({});
+    const [replyingToCommentId, setReplyingToCommentId] = useState<string | null>(null);
+    const [trendingReplyDrafts, setTrendingReplyDrafts] = useState<Record<string, string>>({});
+
+    // Auto-sync story reactions onto Main's YouTube comments whenever turns advance
+    const lastYtStorySyncKeyRef = useRef<string>('');
+    useEffect(() => {
+      const turnCount = state.turns?.length || 0;
+      const mcCommentCount = Object.values(phone.youtubeMcCommentsByVideoKey || {}).reduce(
+        (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+        0,
+      );
+      if (turnCount === 0 || (mcCommentCount === 0 && !(phone.trendingVideos || []).some((v) => (v.comments || []).some((c) => c.isMc)))) {
+        return;
+      }
+      const syncKey = `${turnCount}::${mcCommentCount}::${phone.trendingVideos?.length || 0}`;
+      if (lastYtStorySyncKeyRef.current === syncKey) return;
+      lastYtStorySyncKeyRef.current = syncKey;
+      const res = syncAllTrendingYoutubeCommentsFromStory(state, phone);
+      if (res.syncedRepliesCount > 0 && res.trendingVideos) {
+        onUpdatePhone((prev) => {
+          const fresh = syncAllTrendingYoutubeCommentsFromStory(state, prev);
+          if (fresh.syncedRepliesCount <= 0 || !fresh.trendingVideos) return prev;
+          return {
+            ...prev,
+            trendingVideos: fresh.trendingVideos,
+            ...(fresh.youtubeMcCommentsByVideoKey
+              ? { youtubeMcCommentsByVideoKey: fresh.youtubeMcCommentsByVideoKey }
+              : {}),
+            stateRevision: (prev.stateRevision || 0) + 1,
+          };
+        });
+      }
+    }, [onUpdatePhone, phone, state]);
 
     const handleToggleTrendingComments = useCallback(
       (item: ShowbizTrendingItem) => {
         setOpenTrendingCommentsId((prevOpen) => {
           const nextOpen = prevOpen === item.id ? null : item.id;
-          if (nextOpen && (!item.comments || item.comments.length === 0)) {
-            const generated = generateTrendingVideoComments(state, phone, item);
+          if (nextOpen) {
             const canonicalKey = makeYoutubeVideoCommentKey(item);
             onUpdatePhone((prev) => {
+              const baseVideos =
+                prev.trendingVideos && prev.trendingVideos.length > 0
+                  ? prev.trendingVideos
+                  : trendingItems;
               const archive = prev.youtubeMcCommentsByVideoKey || {};
               const archivedMc = [
                 ...(archive[item.id] || []),
@@ -692,33 +730,46 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                 seen.add(k);
                 dedupMc.push(c);
               }
+              const withSeeded = baseVideos.map((v) => {
+                if (v.id !== item.id) return v;
+                const baseList =
+                  v.comments && v.comments.length > 0
+                    ? v.comments
+                    : generateTrendingVideoComments(state, prev, v);
+                const existingIds = new Set(baseList.map((c) => c.id));
+                const restoredMc = dedupMc.filter((c) => !existingIds.has(c.id));
+                const combined = [...restoredMc, ...baseList];
+                const totalReplies = combined.reduce(
+                  (acc, cm) => acc + (cm.replies?.length || 0),
+                  0,
+                );
+                return {
+                  ...v,
+                  comments: combined,
+                  commentsCount: Math.max(v.commentsCount, combined.length + totalReplies),
+                };
+              });
+              const storySynced = syncAllTrendingYoutubeCommentsFromStory(state, {
+                ...prev,
+                trendingVideos: withSeeded,
+              });
               return {
                 ...prev,
-                trendingVideos: (prev.trendingVideos && prev.trendingVideos.length > 0
-                  ? prev.trendingVideos
-                  : trendingItems
-                ).map((v) => {
-                  if (v.id !== item.id) return v;
-                  const baseList =
-                    v.comments && v.comments.length > 0
-                      ? v.comments
-                      : generated;
-                  const existingIds = new Set(baseList.map((c) => c.id));
-                  const restoredMc = dedupMc.filter((c) => !existingIds.has(c.id));
-                  const combined = [...restoredMc, ...baseList];
-                  return {
-                    ...v,
-                    comments: combined,
-                    commentsCount: Math.max(v.commentsCount, combined.length),
-                  };
-                }),
+                trendingVideos:
+                  storySynced.syncedRepliesCount > 0 && storySynced.trendingVideos
+                    ? storySynced.trendingVideos
+                    : withSeeded,
+                youtubeMcCommentsByVideoKey:
+                  storySynced.syncedRepliesCount > 0 && storySynced.youtubeMcCommentsByVideoKey
+                    ? storySynced.youtubeMcCommentsByVideoKey
+                    : prev.youtubeMcCommentsByVideoKey,
               };
             });
           }
           return nextOpen;
         });
       },
-      [onUpdatePhone, phone, state, trendingItems],
+      [onUpdatePhone, state, trendingItems],
     );
 
     const handleAddTrendingVideoComment = useCallback(
@@ -863,6 +914,8 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
 
         let keptMcCount = 0;
         let freshCount = 0;
+        let addedRepliesCount = 0;
+        let syncedStoryRepliesCount = 0;
         onUpdatePhone((prev) => {
           const baseVideos =
             prev.trendingVideos && prev.trendingVideos.length > 0
@@ -887,18 +940,24 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
             );
             keptMcCount = res.preservedMcCount;
             freshCount = res.addedAudienceCount;
+            addedRepliesCount = res.addedRepliesCount;
+            syncedStoryRepliesCount = res.syncedStoryRepliesCount;
             const mcOnly = res.comments.filter((c) => c.isMc);
             if (mcOnly.length > 0) {
               nextArchive[v.id] = mcOnly;
               if (v.releaseId) nextArchive[`rel::${v.releaseId}`] = mcOnly;
               if (canonicalKey) nextArchive[canonicalKey] = mcOnly;
             }
+            const totalReplies = res.comments.reduce(
+              (acc, cm) => acc + (cm.replies?.length || 0),
+              0,
+            );
             return {
               ...v,
               comments: res.comments,
               commentsCount: Math.max(
-                v.commentsCount + Math.max(1, Math.round(freshCount * 2)),
-                res.comments.length,
+                v.commentsCount + Math.max(1, Math.round(freshCount * 2)) + addedRepliesCount,
+                res.comments.length + totalReplies,
               ),
             };
           });
@@ -914,9 +973,15 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
         window.setTimeout(() => {
           setReloadingTrendingCommentsId((cur) => (cur === item.id ? null : cur));
         }, 260);
+        const replyPart =
+          addedRepliesCount > 0
+            ? syncedStoryRepliesCount > 0
+              ? ` · đồng bộ +${addedRepliesCount} reply (gồm phản hồi từ truyện/nghệ sĩ)`
+              : ` · +${addedRepliesCount} reply dưới bình luận của bạn`
+            : '';
         onShowBanner?.(
           keptMcCount > 0
-            ? `Đã làm mới +${freshCount} bình luận video (giữ nguyên ${keptMcCount} bình luận của bạn).`
+            ? `Đã làm mới +${freshCount} bình luận video (giữ nguyên ${keptMcCount} bình luận của bạn${replyPart}).`
             : `Đã làm mới +${freshCount} bình luận khán giả mới nhất.`,
           'info',
         );
@@ -933,12 +998,12 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
 
     const handleToggleLikeTrendingComment = useCallback(
       (videoId: string, commentId: string) => {
-        onUpdatePhone((prev) => ({
-          ...prev,
-          trendingVideos: (prev.trendingVideos && prev.trendingVideos.length > 0
-            ? prev.trendingVideos
-            : trendingItems
-          ).map((v) =>
+        onUpdatePhone((prev) => {
+          const baseVideos =
+            prev.trendingVideos && prev.trendingVideos.length > 0
+              ? prev.trendingVideos
+              : trendingItems;
+          const nextVideos = baseVideos.map((v) =>
             v.id === videoId
               ? {
                   ...v,
@@ -953,10 +1018,153 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                   ),
                 }
               : v,
-          ),
-        }));
+          );
+          const nextArchive = { ...(prev.youtubeMcCommentsByVideoKey || {}) };
+          const updatedVideo = nextVideos.find((v) => v.id === videoId);
+          if (updatedVideo) {
+            const mcOnly = (updatedVideo.comments || []).filter((c) => c.isMc);
+            if (mcOnly.length > 0) {
+              nextArchive[updatedVideo.id] = mcOnly;
+              if (updatedVideo.releaseId) nextArchive[`rel::${updatedVideo.releaseId}`] = mcOnly;
+              const ck = makeYoutubeVideoCommentKey(updatedVideo);
+              if (ck) nextArchive[ck] = mcOnly;
+            }
+          }
+          return {
+            ...prev,
+            trendingVideos: nextVideos,
+            youtubeMcCommentsByVideoKey: nextArchive,
+          };
+        });
       },
       [onUpdatePhone, trendingItems],
+    );
+
+    const handleToggleLikeTrendingReply = useCallback(
+      (videoId: string, commentId: string, replyId: string) => {
+        onUpdatePhone((prev) => {
+          const baseVideos =
+            prev.trendingVideos && prev.trendingVideos.length > 0
+              ? prev.trendingVideos
+              : trendingItems;
+          const nextVideos = baseVideos.map((v) =>
+            v.id === videoId
+              ? {
+                  ...v,
+                  comments: (v.comments || []).map((cm) =>
+                    cm.id === commentId
+                      ? {
+                          ...cm,
+                          replies: (cm.replies || []).map((rp) =>
+                            rp.id === replyId
+                              ? {
+                                  ...rp,
+                                  likedByMc: !rp.likedByMc,
+                                  likes: Math.max(0, rp.likes + (rp.likedByMc ? -1 : 1)),
+                                }
+                              : rp,
+                          ),
+                        }
+                      : cm,
+                  ),
+                }
+              : v,
+          );
+          const nextArchive = { ...(prev.youtubeMcCommentsByVideoKey || {}) };
+          const updatedVideo = nextVideos.find((v) => v.id === videoId);
+          if (updatedVideo) {
+            const mcOnly = (updatedVideo.comments || []).filter((c) => c.isMc);
+            if (mcOnly.length > 0) {
+              nextArchive[updatedVideo.id] = mcOnly;
+              if (updatedVideo.releaseId) nextArchive[`rel::${updatedVideo.releaseId}`] = mcOnly;
+              const ck = makeYoutubeVideoCommentKey(updatedVideo);
+              if (ck) nextArchive[ck] = mcOnly;
+            }
+          }
+          return {
+            ...prev,
+            trendingVideos: nextVideos,
+            youtubeMcCommentsByVideoKey: nextArchive,
+          };
+        });
+      },
+      [onUpdatePhone, trendingItems],
+    );
+
+    const handleAddReplyToTrendingComment = useCallback(
+      (item: ShowbizTrendingItem, parentComment: ShowbizMusicComment) => {
+        const draft = (trendingReplyDrafts[parentComment.id] || '').trim();
+        if (!draft) return;
+        const now = Date.now();
+        const clockStamp = getStoryClockStamp(state.memory?.storyClock);
+        const timeLabel = getStoryClockCompactLabel(state) || clockStamp.dateLabel;
+        const newReply: ShowbizMusicCommentReply = {
+          id: `sb_tr_rep_mc_${now}`,
+          authorName: mc.name,
+          authorHandle: mc.handle,
+          tone: 'npc',
+          badgeLabel: 'Chủ máy',
+          verified: true,
+          isMc: true,
+          text: draft,
+          likes: 1,
+          likedByMc: true,
+          createdAt: now,
+          storyTimeLabel: timeLabel,
+        };
+        const canonicalKey = makeYoutubeVideoCommentKey(item);
+        onUpdatePhone((prev) => {
+          const baseVideos =
+            prev.trendingVideos && prev.trendingVideos.length > 0
+              ? prev.trendingVideos
+              : trendingItems;
+          const nextArchive = { ...(prev.youtubeMcCommentsByVideoKey || {}) };
+          const nextVideos = baseVideos.map((v) => {
+            if (v.id !== item.id) return v;
+            const nextComments = (v.comments || []).map((cm) =>
+              cm.id === parentComment.id
+                ? {
+                    ...cm,
+                    replies: [...(cm.replies || []), newReply].slice(0, 24),
+                  }
+                : cm,
+            );
+            const mcOnly = nextComments.filter((c) => c.isMc);
+            if (mcOnly.length > 0) {
+              nextArchive[v.id] = mcOnly;
+              if (v.releaseId) nextArchive[`rel::${v.releaseId}`] = mcOnly;
+              if (canonicalKey) nextArchive[canonicalKey] = mcOnly;
+            }
+            return {
+              ...v,
+              comments: nextComments,
+              commentsCount: Math.max(v.commentsCount + 1, nextComments.length),
+            };
+          });
+          const storySyncEvent: ShowbizPhoneToStoryEvent = {
+            id: `p2s_yt_rep_${now}`,
+            kind: 'social',
+            summary: `${mc.name} (${mc.handle}) trả lời bình luận trên video "${item.title}" của ${item.channelName}: "${draft}"`,
+            storyDateLabel: clockStamp.dateLabel || timeLabel,
+            storyClockMinutes: clockStamp.clockMinutes,
+            createdAt: now,
+          };
+          return {
+            ...prev,
+            trendingVideos: nextVideos,
+            youtubeMcCommentsByVideoKey: nextArchive,
+            recentPhoneToStoryEvents: [
+              storySyncEvent,
+              ...(prev.recentPhoneToStoryEvents || []),
+            ].slice(0, 24),
+            stateRevision: (prev.stateRevision || 0) + 1,
+          };
+        });
+        setTrendingReplyDrafts((prev) => ({ ...prev, [parentComment.id]: '' }));
+        setReplyingToCommentId(null);
+        onShowBanner?.('Đã gửi phản hồi trong luồng bình luận YouTube.', 'info');
+      },
+      [mc.handle, mc.name, onShowBanner, onUpdatePhone, state, trendingItems, trendingReplyDrafts],
     );
 
     const handleRefreshYoutubeLeaderboard = () => {
@@ -1944,18 +2152,25 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                     </div>
 
                     {/* Expandable ShowbizTube Video Comments Drawer */}
-                    {openTrendingCommentsId === item.id && (
+                    {openTrendingCommentsId === item.id && (() => {
+                      const videoComments = item.comments || [];
+                      const totalReplyCount = videoComments.reduce(
+                        (acc, cm) => acc + (cm.replies?.length || 0),
+                        0,
+                      );
+                      return (
                       <div className="mt-2.5 space-y-2.5 rounded-xl border border-white/[0.08] bg-[#0a101d] p-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <span className="font-bold text-slate-100">
-                            Bình luận khán giả ({(item.comments || []).length})
+                            Bình luận khán giả ({videoComments.length}
+                            {totalReplyCount > 0 ? ` · ${totalReplyCount} reply` : ''})
                           </span>
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
                               onClick={() => handleReloadTrendingVideoComments(item)}
                               disabled={reloadingTrendingCommentsId === item.id}
-                              title="Làm mới bình luận video (giữ nguyên bình luận của bạn)"
+                              title="Làm mới bình luận & đồng bộ reply từ truyện/khán giả"
                               className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[10.5px] font-semibold text-slate-100 ring-1 ring-inset ring-white/[0.1] transition-colors hover:bg-white/[0.12] disabled:opacity-50"
                             >
                               {reloadingTrendingCommentsId === item.id ? (
@@ -2009,7 +2224,7 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
 
                         {/* Video Comments List */}
                         <div className="space-y-2">
-                          {(item.comments || []).map((cm) => {
+                          {videoComments.map((cm) => {
                             const toneLabel =
                               cm.isMc
                                 ? 'Bạn'
@@ -2020,6 +2235,8 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                                     : cm.tone === 'hater'
                                       ? 'Trái chiều'
                                       : 'Khán giả';
+                            const cmReplies = cm.replies || [];
+                            const isReplyingThis = replyingToCommentId === cm.id;
                             return (
                               <div
                                 key={cm.id}
@@ -2052,34 +2269,161 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                                       {cm.badgeLabel || toneLabel}
                                     </span>
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleToggleLikeTrendingComment(item.id, cm.id)
-                                    }
-                                    className={`inline-flex items-center gap-1 text-[10.5px] tabular-nums transition-colors ${
-                                      cm.likedByMc
-                                        ? 'font-semibold text-rose-300'
-                                        : 'text-slate-400 hover:text-rose-300'
-                                    }`}
-                                  >
-                                    <Heart
-                                      className={`h-3 w-3 ${
-                                        cm.likedByMc ? 'fill-rose-400 text-rose-400' : ''
+                                  <div className="flex items-center gap-2.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setReplyingToCommentId((cur) =>
+                                          cur === cm.id ? null : cm.id,
+                                        )
+                                      }
+                                      className="text-[10.5px] font-medium text-slate-400 hover:text-sky-300"
+                                    >
+                                      Trả lời{cmReplies.length > 0 ? ` (${cmReplies.length})` : ''}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleToggleLikeTrendingComment(item.id, cm.id)
+                                      }
+                                      className={`inline-flex items-center gap-1 text-[10.5px] tabular-nums transition-colors ${
+                                        cm.likedByMc
+                                          ? 'font-semibold text-rose-300'
+                                          : 'text-slate-400 hover:text-rose-300'
                                       }`}
-                                    />
-                                    <span>{formatCompactMediaCount(cm.likes)}</span>
-                                  </button>
+                                    >
+                                      <Heart
+                                        className={`h-3 w-3 ${
+                                          cm.likedByMc ? 'fill-rose-400 text-rose-400' : ''
+                                        }`}
+                                      />
+                                      <span>{formatCompactMediaCount(cm.likes)}</span>
+                                    </button>
+                                  </div>
                                 </div>
                                 <p className="mt-1 leading-relaxed text-slate-200">
                                   {cm.text}
                                 </p>
+
+                                {/* Artist Hearted Badge */}
+                                {cm.artistHeartedBy && (
+                                  <div className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-rose-500/16 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 ring-1 ring-inset ring-rose-400/30">
+                                    <Heart className="h-2.5 w-2.5 fill-rose-400 text-rose-400" />
+                                    <span>Được {cm.artistHeartedBy} thả tim</span>
+                                  </div>
+                                )}
+
+                                {/* Nested Replies Thread */}
+                                {cmReplies.length > 0 && (
+                                  <div className="mt-2 space-y-1.5 border-l-2 border-white/[0.1] pl-2.5">
+                                    {cmReplies.map((rp) => (
+                                      <div
+                                        key={rp.id}
+                                        className={`rounded-lg px-2 py-1.5 text-[11px] ${
+                                          rp.isArtistOwner || rp.isStorySynced
+                                            ? 'bg-rose-500/10 ring-1 ring-inset ring-rose-400/25'
+                                            : rp.isMc
+                                              ? 'bg-sky-500/10 ring-1 ring-inset ring-sky-400/20'
+                                              : 'bg-white/[0.025]'
+                                        }`}
+                                      >
+                                        <div className="flex flex-wrap items-center justify-between gap-1">
+                                          <div className="flex min-w-0 flex-wrap items-center gap-x-1 text-[10.5px]">
+                                            <span className="font-bold text-slate-100">
+                                              {rp.authorName}
+                                            </span>
+                                            {rp.verified && (
+                                              <BadgeCheck className="h-3 w-3 shrink-0 text-sky-400" />
+                                            )}
+                                            <span className="text-slate-500">
+                                              {rp.authorHandle}
+                                            </span>
+                                            {rp.badgeLabel && (
+                                              <>
+                                                <span className="text-slate-600">·</span>
+                                                <span
+                                                  className={
+                                                    rp.isArtistOwner || rp.isStorySynced
+                                                      ? 'font-semibold text-rose-300'
+                                                      : rp.isMc
+                                                        ? 'font-semibold text-sky-300'
+                                                        : 'text-slate-400'
+                                                  }
+                                                >
+                                                  {rp.badgeLabel}
+                                                </span>
+                                              </>
+                                            )}
+                                          </div>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleToggleLikeTrendingReply(
+                                                item.id,
+                                                cm.id,
+                                                rp.id,
+                                              )
+                                            }
+                                            className={`inline-flex items-center gap-1 text-[10px] tabular-nums ${
+                                              rp.likedByMc
+                                                ? 'font-semibold text-rose-300'
+                                                : 'text-slate-400 hover:text-rose-300'
+                                            }`}
+                                          >
+                                            <Heart
+                                              className={`h-2.5 w-2.5 ${
+                                                rp.likedByMc ? 'fill-rose-400 text-rose-400' : ''
+                                              }`}
+                                            />
+                                            <span>{formatCompactMediaCount(rp.likes)}</span>
+                                          </button>
+                                        </div>
+                                        <p className="mt-0.5 leading-snug text-slate-200/95">
+                                          {rp.text}
+                                        </p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* Inline Main Reply Composer */}
+                                {isReplyingThis && (
+                                  <div className="mt-2 flex items-center gap-1.5 pl-2">
+                                    <input
+                                      type="text"
+                                      value={trendingReplyDrafts[cm.id] || ''}
+                                      onChange={(e) =>
+                                        setTrendingReplyDrafts((prev) => ({
+                                          ...prev,
+                                          [cm.id]: e.target.value,
+                                        }))
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          handleAddReplyToTrendingComment(item, cm);
+                                        }
+                                      }}
+                                      placeholder={`Trả lời ${cm.authorName}...`}
+                                      className="min-h-[32px] flex-1 rounded-lg bg-[#111a2d] px-2.5 text-[11px] text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.09] focus:outline-none focus:ring-sky-400/50"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAddReplyToTrendingComment(item, cm)}
+                                      disabled={!(trendingReplyDrafts[cm.id] || '').trim()}
+                                      className="inline-flex h-[32px] shrink-0 items-center justify-center rounded-lg bg-sky-500/24 px-2.5 text-[11px] font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/40 hover:bg-sky-500/34 disabled:opacity-45"
+                                    >
+                                      Gửi
+                                    </button>
+                                  </div>
+                                )}
                               </div>
                             );
                           })}
                         </div>
                       </div>
-                    )}
+                      );
+                    })()}
                   </article>
                 );
               })
