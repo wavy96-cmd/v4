@@ -1,0 +1,725 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Playfair Display", Georgia, "Times New Roman", serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  --nav-h: 62px;
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --ark-bg: #0c1322;
+  --ark-surface: rgba(20, 30, 50, 0.9);
+  --ark-surface-strong: rgba(18, 27, 46, 0.96);
+  --ark-input: rgba(12, 20, 36, 0.88);
+  --ark-gold-border: rgba(232, 198, 118, 0.56);
+  --ark-hairline: rgba(196, 214, 245, 0.16);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100dvh;
+  background-color: #09101e;
+  color: #edf3fb;
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.no-scrollbar,
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Smooth horizontal touch-scroll strip for mobile tab bars, sub-tabs, avatar strips & toolbars */
+.mobile-h-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.mobile-h-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.mobile-h-tabs > * {
+  flex-shrink: 0;
+  touch-action: pan-x pan-y;
+}
+
+.overflow-x-auto.touch-pan-x {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+/* Fixed background layer without strict containment or forced GPU clipping */
+.app-bg-layer {
+  pointer-events: none;
+}
+
+/* Disable heavy wide-area backdrop blur to maintain 60fps scrolling and cool GPUs on mobile */
+.backdrop-blur,
+.backdrop-blur-sm,
+.backdrop-blur-md,
+.backdrop-blur-lg,
+.backdrop-blur-xl,
+.backdrop-blur-2xl,
+.backdrop-blur-3xl {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Refined Ark Lite Twilight-Glass & Antique-Gold Surface System (GPU-light opaque/translucent fill) */
+.ark-lobby-frame {
+  background:
+    radial-gradient(
+      120% 70% at 50% 0%,
+      rgba(122, 152, 214, 0.16) 0%,
+      rgba(26, 38, 66, 0.1) 48%,
+      transparent 100%
+    ),
+    linear-gradient(
+      168deg,
+      rgba(22, 32, 56, 0.92) 0%,
+      rgba(14, 21, 38, 0.95) 54%,
+      rgba(17, 26, 46, 0.94) 100%
+    );
+  border: 1px solid rgba(206, 220, 245, 0.28);
+  box-shadow: 0 14px 32px -16px rgba(2, 6, 20, 0.78);
+}
+
+.ark-gold-title {
+  background: linear-gradient(
+    180deg,
+    #fff8d6 0%,
+    #f5da88 38%,
+    #d4a444 76%,
+    #f6df96 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 10px rgba(4, 9, 22, 0.78))
+    drop-shadow(0 0 18px rgba(232, 190, 96, 0.24));
+}
+
+.ark-btn-azure {
+  background: linear-gradient(96deg, #16d2ff 0%, #1d8af8 48%, #1a4ff0 100%);
+  border: 1px solid rgba(140, 232, 255, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.44),
+    0 12px 30px -8px rgba(24, 134, 248, 0.62),
+    0 0 18px -4px rgba(34, 211, 238, 0.35);
+}
+
+.ark-btn-azure:hover {
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.52),
+    0 14px 34px -8px rgba(24, 134, 248, 0.74),
+    0 0 22px -4px rgba(34, 211, 238, 0.44);
+}
+
+.ark-btn-gold-frame {
+  background: linear-gradient(
+    180deg,
+    rgba(20, 30, 52, 0.86) 0%,
+    rgba(12, 19, 36, 0.94) 100%
+  );
+  border: 1px solid rgba(232, 198, 118, 0.62);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 243, 198, 0.2),
+    inset 0 0 16px rgba(232, 198, 118, 0.06),
+    0 10px 26px -14px rgba(2, 6, 20, 0.82);
+}
+
+.ark-btn-gold-frame:hover {
+  background: linear-gradient(
+    180deg,
+    rgba(28, 41, 70, 0.92) 0%,
+    rgba(16, 25, 46, 0.96) 100%
+  );
+  border-color: rgba(245, 216, 142, 0.82);
+}
+
+.ark-glass-tile {
+  background: linear-gradient(
+    180deg,
+    rgba(64, 82, 118, 0.44) 0%,
+    rgba(30, 42, 68, 0.64) 100%
+  );
+  border: 1px solid rgba(196, 214, 245, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 12px 28px -16px rgba(2, 6, 20, 0.78);
+}
+
+.ark-glass-tile:hover {
+  background: linear-gradient(
+    180deg,
+    rgba(76, 98, 138, 0.54) 0%,
+    rgba(36, 51, 82, 0.72) 100%
+  );
+  border-color: rgba(186, 224, 255, 0.42);
+}
+
+.ark-glass-btn {
+  background: linear-gradient(
+    180deg,
+    rgba(56, 72, 106, 0.46) 0%,
+    rgba(28, 39, 64, 0.68) 100%
+  );
+  border: 1px solid rgba(196, 214, 245, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 10px 24px -14px rgba(2, 6, 20, 0.76);
+}
+
+.ark-glass-btn:hover {
+  background: linear-gradient(
+    180deg,
+    rgba(68, 88, 126, 0.56) 0%,
+    rgba(34, 48, 78, 0.76) 100%
+  );
+  border-color: rgba(186, 224, 255, 0.4);
+}
+
+/* Lightweight GPU-safe elevated surfaces for scrolling app screens (no blur cost) */
+.ark-panel-surface {
+  background: linear-gradient(
+    180deg,
+    rgba(25, 36, 58, 0.94) 0%,
+    rgba(17, 25, 42, 0.96) 100%
+  );
+  border: 1px solid rgba(196, 214, 245, 0.14);
+  box-shadow: 0 8px 20px -14px rgba(2, 6, 20, 0.72);
+}
+
+.ark-story-card {
+  background: linear-gradient(
+    180deg,
+    rgba(24, 35, 56, 0.96) 0%,
+    rgba(16, 24, 40, 0.97) 100%
+  );
+  border: 1px solid rgba(132, 194, 255, 0.18);
+  box-shadow: 0 10px 24px -16px rgba(2, 6, 20, 0.76);
+}
+
+.ark-nav-surface {
+  background: linear-gradient(
+    180deg,
+    rgba(22, 32, 52, 0.96) 0%,
+    rgba(14, 22, 38, 0.98) 100%
+  );
+  border-color: rgba(196, 214, 245, 0.15);
+  box-shadow: 0 8px 22px -12px rgba(2, 6, 20, 0.78);
+}
+
+/* Lightweight GPU-friendly iPhone Device Frame (Scoped strictly to Điện thoại Showbiz) */
+.ios-phone-chassis {
+  background: linear-gradient(
+    155deg,
+    #3f4857 0%,
+    #1e2531 28%,
+    #141923 64%,
+    #2e3645 100%
+  );
+  border: 1px solid rgba(203, 213, 225, 0.24);
+  box-shadow: 0 12px 28px -16px rgba(2, 6, 18, 0.78);
+}
+
+.ios-phone-screen {
+  background: linear-gradient(180deg, #070b14 0%, #0b1220 100%);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  height: min(86dvh, 840px);
+  min-height: 460px;
+  max-height: calc(100dvh - 104px - var(--safe-t));
+}
+
+@media (orientation: landscape) and (max-height: 640px) {
+  .ios-phone-screen {
+    height: calc(100dvh - 82px - var(--safe-t));
+    min-height: 300px;
+    max-height: calc(100dvh - 82px - var(--safe-t));
+  }
+}
+
+.ios-phone-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.ios-dynamic-island {
+  background: #020409;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.06);
+}
+
+.ios-home-indicator {
+  background: rgba(226, 232, 240, 0.36);
+}
+
+/* Instant tactile mobile response (<50ms) for all controls inside Điện thoại Showbiz */
+.ios-phone-chassis button,
+.ios-phone-chassis [role='button'],
+.ios-phone-chassis a[href] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 75ms cubic-bezier(0.2, 0, 0, 1),
+    background-color 90ms ease-out,
+    border-color 90ms ease-out,
+    color 90ms ease-out;
+}
+
+.ios-phone-chassis button:not(:disabled):active,
+.ios-phone-chassis [role='button']:not([aria-disabled='true']):active {
+  transform: scale(0.95);
+}
+
+/* Keep horizontal swipe momentum smooth when finger lands directly on a card/tab inside a horizontal rail */
+.ios-phone-chassis .mobile-h-tabs,
+.ios-phone-chassis .mobile-h-tabs > *,
+.ios-phone-chassis .mobile-h-tabs button,
+.ios-phone-chassis .mobile-h-tabs [role='button'],
+.ios-phone-chassis .touch-pan-x button,
+.ios-phone-chassis .touch-pan-x [role='button'] {
+  touch-action: pan-x pan-y;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ios-phone-chassis button:not(:disabled):active,
+  .ios-phone-chassis [role='button']:not([aria-disabled='true']):active {
+    transform: none;
+  }
+}
+
+/* iPhone Showbiz Contact List Item — lightweight GPU-safe transitions & tactile iOS press/highlight */
+.showbiz-phone-contact-item {
+  position: relative;
+  border: 1px solid rgba(148, 163, 184, 0.09);
+  background-color: rgba(14, 22, 37, 0.78);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  user-select: none;
+  transition:
+    background-color 140ms ease-out,
+    border-color 140ms ease-out,
+    transform 120ms ease-out;
+}
+
+.showbiz-phone-contact-item[data-unread='true']:not([data-active='true']) {
+  background-color: rgba(18, 31, 55, 0.9);
+  border-color: rgba(56, 189, 248, 0.24);
+}
+
+.showbiz-phone-contact-item:hover {
+  background-color: rgba(31, 49, 80, 0.95);
+  border-color: rgba(191, 219, 254, 0.28);
+}
+
+.showbiz-phone-contact-item:active {
+  background-color: rgba(36, 60, 100, 0.98);
+  border-color: rgba(125, 211, 252, 0.62);
+  box-shadow:
+    inset 0 1px 4px rgba(2, 6, 20, 0.34),
+    0 0 0 1px rgba(56, 189, 248, 0.3);
+  transform: scale(0.984);
+  transition-duration: 70ms;
+}
+
+.showbiz-phone-contact-item[data-active='true'],
+.showbiz-phone-contact-item[data-selected='true'],
+.showbiz-phone-contact-item[aria-selected='true'] {
+  background: linear-gradient(
+    135deg,
+    rgba(56, 189, 248, 0.18) 0%,
+    rgba(56, 189, 248, 0.1) 55%,
+    rgba(99, 102, 241, 0.095) 100%
+  );
+  border-color: rgba(56, 189, 248, 0.54);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 0 0 1px rgba(56, 189, 248, 0.18),
+    0 10px 24px -12px rgba(56, 189, 248, 0.48);
+}
+
+.showbiz-phone-contact-item[data-active='true']:hover,
+.showbiz-phone-contact-item[data-selected='true']:hover,
+.showbiz-phone-contact-item[aria-selected='true']:hover {
+  border-color: rgba(125, 211, 252, 0.68);
+  filter: brightness(1.07);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 0 0 1px rgba(125, 211, 252, 0.24),
+    0 10px 26px -12px rgba(56, 189, 248, 0.56);
+}
+
+.showbiz-phone-contact-item[data-active='true']:active,
+.showbiz-phone-contact-item[data-selected='true']:active,
+.showbiz-phone-contact-item[aria-selected='true']:active {
+  border-color: rgba(125, 211, 252, 0.78);
+  filter: brightness(1.12);
+  box-shadow:
+    inset 0 2px 6px rgba(2, 6, 20, 0.34),
+    inset 0 1px 0 rgba(186, 230, 253, 0.28),
+    0 0 0 1px rgba(125, 211, 252, 0.35);
+  transform: scale(0.978) translateY(0.5px);
+  transition-duration: 85ms;
+}
+
+.showbiz-phone-contact-item:focus-within {
+  border-color: rgba(125, 211, 252, 0.45);
+}
+
+/* iPhone Showbiz Home Screen — squircle app icons, wallpaper transition & tactile press */
+.ios-wallpaper-layer {
+  transition: background 480ms cubic-bezier(0.22, 1, 0.36, 1), opacity 360ms ease;
+}
+
+.ios-app-tile {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  user-select: none;
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ios-app-tile:hover .ios-app-squircle {
+  transform: translateY(-2px) scale(1.035);
+  filter: brightness(1.08);
+}
+
+.ios-app-tile:active {
+  transform: scale(0.93);
+  transition-duration: 80ms;
+}
+
+.ios-app-squircle {
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.34),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.24),
+    0 12px 22px -10px rgba(2, 6, 20, 0.72);
+  transition:
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ios-home-glass-card {
+  background: rgba(9, 15, 28, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 18px -12px rgba(2, 6, 20, 0.72);
+}
+
+.ios-home-dock {
+  background: rgba(10, 16, 30, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 20px -12px rgba(2, 6, 20, 0.75);
+}
+
+/* Clean low-profile scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.42);
+}
+
+/* Smooth consistent form inputs */
+input,
+textarea,
+select {
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes stream-caret-blink {
+  0%, 100% {
+    opacity: 0.95;
+  }
+  50% {
+    opacity: 0.18;
+  }
+}
+
+.stream-caret {
+  animation: stream-caret-blink 1.15s ease-in-out infinite;
+}
+
+@keyframes stream-text-breathe {
+  0%, 100% {
+    opacity: 0.8;
+  }
+  50% {
+    opacity: 0.94;
+  }
+}
+
+.stream-text-breathing {
+  animation: stream-text-breathe 3.4s ease-in-out infinite;
+}
+
+/* Cultivation item rarity shimmer & celestial sparkle (compositor-only transform/opacity) */
+@keyframes item-sheen-sweep {
+  0% {
+    transform: translateX(-135%) skewX(-22deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.72;
+  }
+  52% {
+    transform: translateX(235%) skewX(-22deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(235%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes item-twinkle-pulse {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.86);
+  }
+  50% {
+    opacity: 0.98;
+    transform: scale(1.16);
+  }
+}
+
+@keyframes item-prismatic-glow {
+  0%, 100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+.item-card-shimmer {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.item-card-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 44%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.item-shimmer-epic::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(216, 180, 254, 0.08) 32%,
+    rgba(244, 114, 182, 0.2) 52%,
+    rgba(192, 132, 252, 0.08) 72%,
+    transparent 100%
+  );
+  animation: item-sheen-sweep 5.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.item-shimmer-legendary::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(253, 224, 71, 0.1) 28%,
+    rgba(254, 240, 138, 0.28) 50%,
+    rgba(245, 158, 11, 0.12) 74%,
+    transparent 100%
+  );
+  animation: item-sheen-sweep 4.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.item-shimmer-immortal::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    125deg,
+    rgba(254, 240, 138, 0.72),
+    rgba(244, 114, 182, 0.68),
+    rgba(125, 211, 252, 0.72),
+    rgba(110, 231, 183, 0.65),
+    rgba(254, 240, 138, 0.72)
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 1;
+  animation: item-prismatic-glow 3.4s ease-in-out infinite;
+}
+
+.item-shimmer-immortal::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(125, 211, 252, 0.14) 24%,
+    rgba(254, 240, 138, 0.3) 48%,
+    rgba(244, 114, 182, 0.24) 68%,
+    rgba(167, 243, 208, 0.14) 84%,
+    transparent 100%
+  );
+  animation: item-sheen-sweep 3.3s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.item-twinkle-star {
+  animation: item-twinkle-pulse 2.2s ease-in-out infinite;
+}
+
+.item-text-immortal {
+  background: linear-gradient(
+    95deg,
+    #fef08a 0%,
+    #fbcfe8 34%,
+    #bae6fd 66%,
+    #a7f3d0 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Global Tactile Touch Feedback for Mobile & Desktop Buttons */
+:where(button, [role="button"], a[href], summary, [data-tactile="true"]) {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition:
+    transform 80ms cubic-bezier(0.2, 0, 0, 1),
+    scale 80ms cubic-bezier(0.2, 0, 0, 1),
+    background-color 80ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 80ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 80ms cubic-bezier(0.2, 0, 0, 1),
+    filter 80ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+:where(button, [role="button"], summary, [data-tactile="true"]) {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+:where(button, [role="button"], a[href], summary, [data-tactile="true"]):not(:disabled):not([aria-disabled="true"]):not([data-no-tactile="true"]):active {
+  scale: 0.96;
+  filter: brightness(0.93);
+}
+
+@supports not (scale: 1) {
+  :where(button, [role="button"], a[href], summary, [data-tactile="true"]):not(:disabled):not([aria-disabled="true"]):not([data-no-tactile="true"]):active {
+    transform: scale(0.96);
+  }
+}
+
+@keyframes ark-touch-flash-ring {
+  0% {
+    box-shadow:
+      0 0 0 0 rgba(56, 189, 248, 0.56),
+      inset 0 0 0 1px rgba(186, 230, 253, 0.52);
+  }
+  42% {
+    box-shadow:
+      0 0 0 4px rgba(56, 189, 248, 0.24),
+      inset 0 0 0 1px rgba(125, 211, 252, 0.42);
+  }
+  100% {
+    box-shadow:
+      0 0 0 7px rgba(56, 189, 248, 0),
+      inset 0 0 0 1px rgba(56, 189, 248, 0);
+  }
+}
+
+.ark-touch-flash {
+  animation: ark-touch-flash-ring 220ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+/* Compositor-only (transform + opacity) entry for non-blocking Contract Offer Toast */
+@keyframes ark-toast-slide-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.ark-toast-enter {
+  animation: ark-toast-slide-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Pause continuous idle decorative animations on touch/mobile devices to prevent GPU thermal throttling */
+@media (pointer: coarse), (max-width: 768px) {
+  .stream-text-breathing,
+  .item-shimmer-epic::after,
+  .item-shimmer-legendary::after,
+  .item-shimmer-immortal::before,
+  .item-shimmer-immortal::after,
+  .item-twinkle-star {
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stream-caret,
+  .stream-text-breathing,
+  .item-shimmer-epic::after,
+  .item-shimmer-legendary::after,
+  .item-shimmer-immortal::before,
+  .item-shimmer-immortal::after,
+  .item-twinkle-star,
+  .ark-touch-flash,
+  .ark-toast-enter {
+    animation: none;
+  }
+
+  :where(button, [role="button"], a[href], summary, [data-tactile="true"]):not(:disabled):not([aria-disabled="true"]):not([data-no-tactile="true"]):active {
+    scale: 1;
+    transform: none;
+    filter: brightness(0.9);
+  }
+}
